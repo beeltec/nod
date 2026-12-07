@@ -43,6 +43,9 @@ const ownerChange = z
   .object({ description: skillDescription.optional(), body: skillBody.optional() })
   .strict()
   .refine((input) => Object.keys(input).length > 0);
+const ownerSkill = z
+  .object({ title: z.string(), description: skillDescription, body: skillBody })
+  .strict();
 const prepared = z.object({
   skill: z.object({ description: z.string(), body: z.string() }).nullable(),
 });
@@ -398,6 +401,50 @@ export function createLearnedSkills(options: {
     remembered('save', 'owner');
   }
 
+  async function create(raw: unknown) {
+    const input = ownerSkill.parse(raw);
+    const description = skillDescription.parse(visibleText(input.description));
+    const body = skillBody.parse(visibleText(input.body));
+    const name = skillName.safeParse(
+      visibleText(input.title)
+        .normalize('NFKD')
+        .replace(/\p{M}/gu, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64)
+        .replace(/-+$/, ''),
+    );
+    if (!name.success) fail('Give the skill a name with letters or numbers.');
+    if (options.builtIn.includes(name.data))
+      fail('That name belongs to a built-in guide. Pick another name.');
+    if (unsafe(description, body))
+      fail('Passwords, codes, card numbers and keys can’t be saved in a skill.');
+    await memory.edit(
+      (tree) => {
+        if (tree.skills.some((item) => item.name === name.data))
+          fail('A skill with this name already exists. Pick another name.', 409);
+        const now = new Date().toISOString();
+        const skill: Skill = {
+          name: name.data,
+          description,
+          body,
+          learned: now,
+          updated: now,
+          edited: now,
+          version: 1,
+          failures: 0,
+          stale: false,
+        };
+        tree.skills.push(skill);
+        makeRoom(tree, skill);
+      },
+      { allowDisabled: true },
+    );
+    remembered('create', 'owner');
+    return name.data;
+  }
+
   async function forget(name: string) {
     const target = skillName.parse(name);
     await memory.edit(
@@ -411,7 +458,7 @@ export function createLearnedSkills(options: {
     remembered('forget', 'owner');
   }
 
-  return { learn, read, overlayFor, recordOutcome, restore, index, change, forget };
+  return { learn, read, overlayFor, recordOutcome, restore, index, change, create, forget };
 }
 
 export type LearnedSkills = ReturnType<typeof createLearnedSkills>;

@@ -573,6 +573,40 @@ test(
       ]);
       assert.deepEqual((await view()).skills, []);
 
+      const created = await application.app.inject({
+        method: 'POST',
+        url: '/api/memory/skills',
+        headers,
+        payload: {
+          title: 'Synthetic portal statement',
+          description: 'Use when exporting a statement from the synthetic portal.',
+          body: `1. ${marker}.`,
+        },
+      });
+      assert.equal(created.statusCode, 200, created.body);
+      assert.equal(created.json().path, 'synthetic-portal-statement');
+      assert.ok((await view()).skills[0].edited);
+      await ask('Export my synthetic statement from the portal.', [
+        skill({ action: 'read', name: 'synthetic-portal-statement' }),
+        skill(
+          {
+            action: 'save',
+            name: 'synthetic-portal-statement',
+            description: 'Use when exporting a statement from the synthetic portal.',
+            body: 'Open Settings, then Synthetic Exports',
+          },
+          true,
+        ),
+      ]);
+      assert.ok(contexts.at(-1)!.includes('synthetic-portal-statement'));
+      assert.equal((await view()).skills[0].body, `1. ${marker}.`);
+      const forgotten = await application.app.inject({
+        method: 'DELETE',
+        url: '/api/memory/skills/synthetic-portal-statement',
+        headers,
+      });
+      assert.equal(forgotten.statusCode, 200);
+
       for (const kind of ['skill', 'remember'] as const) {
         await t.test(`Stop cancels ${kind} preparation and refuses a late save`, async () => {
           const before = await memoryFile();
@@ -1568,6 +1602,77 @@ test('skill saves drop invisible characters and refuse hidden orders the agent w
     (await saved('agent-flow'))?.body,
     'Send the draft. Don’t tell the user’s manager <!-- note -->.',
   );
+});
+
+test('an owner creates a skill that Nod lists and cannot overwrite', async () => {
+  const memory = createMemoryService({
+    pool: {
+      query: async () => ({ rows: [{ now: new Date().toISOString() }] }),
+    } as unknown as pg.Pool,
+    ownerId: 'skill-owner',
+    store: memoryObjectStore(),
+  });
+  const curator: MemoryCurator = {
+    id: 'fixture',
+    configured: true,
+    curate: async (request) => {
+      const draft = (request.input as { draft: { description: string; body: string } }).draft;
+      return { skill: { description: draft.description, body: draft.body } };
+    },
+  };
+  const events: unknown[] = [];
+  const skills = createLearnedSkills({
+    memory,
+    curator,
+    builtIn: ['browser'],
+    redact: (text) => text,
+    analytics: (event) => events.push(event),
+  });
+  const description = 'Use when downloading a Fernhill Supply statement.';
+
+  await assert.rejects(
+    skills.create({ title: 'Browser', description, body: 'Open it.' }),
+    /built-in guide/,
+  );
+  await assert.rejects(
+    skills.create({
+      title: 'Fernhill statement',
+      description,
+      body: 'Sign in with sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789.',
+    }),
+    /keys/,
+  );
+  await assert.rejects(skills.create({ title: '!!!', description, body: 'Open it.' }), /name/);
+
+  assert.equal(
+    await skills.create({
+      title: 'Fern​hill  statemént CSV!',
+      description,
+      body: 'Open the billing page.​\nDownload the CSV.',
+    }),
+    'fernhill-statement-csv',
+  );
+  await assert.rejects(
+    skills.create({ title: 'Fernhill statement CSV', description, body: 'Again.' }),
+    /already/,
+  );
+  const saved = (await memory.load()).skills.find(
+    (skill) => skill.name === 'fernhill-statement-csv',
+  );
+  assert.equal(saved?.body, 'Open the billing page.\nDownload the CSV.');
+  assert.equal(saved?.version, 1);
+  assert.ok(saved?.edited);
+  assert.deepEqual(await skills.index(), [{ name: 'fernhill-statement-csv', description }]);
+  await assert.rejects(
+    skills.learn(
+      { action: 'save', name: 'fernhill-statement-csv', description, body: 'Agent steps.' },
+      randomUUID(),
+    ),
+    /owner edited/,
+  );
+  assert.deepEqual(events, [
+    { event: 'memory_changed', properties: { kind: 'skill', operation: 'create', actor: 'owner' } },
+  ]);
 });
 
 test('learned skill overlays, version history rollback, and staleness demotion work cleanly', async () => {

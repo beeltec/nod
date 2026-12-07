@@ -7,7 +7,7 @@ sidebar:
 
 Nod keeps one private memory document per owner. This page explains how it's stored, how the model reads and writes it, and what the hourly maintenance job does. To see and edit memory in the app, read [Memory](/use/memory/).
 
-The short version: memory notes hold only what the owner said in their messages or wrote in Settings → Memory, what they choose to import from another assistant, and one style note learned from their own sent email. When the owner asks Nod to remember something, a separate memory model writes the notes from the owner's own messages only, and an hourly job archives entries instead of deleting them. Next to the notes, memory keeps [learned skills](#learned-skills): procedures Nod writes itself after a task, without personal data.
+The short version: memory notes hold only what the owner said in their messages or wrote in Settings → Memory, what they choose to import from another assistant, and one style note learned from their own sent email. When the owner asks Nod to remember something, a separate memory model writes the notes from the owner's own messages only, and an hourly job archives entries instead of deleting them. Next to the notes, memory keeps [learned skills](#learned-skills): procedures Nod writes itself after a task, without personal data, and ones the owner adds.
 
 ## Where memory lives
 
@@ -192,9 +192,10 @@ Learned skills are procedures Nod writes for itself after a task, as [Hermes Age
 - **Who can write.** Only work the owner started, in chat, a task or a schedule, can save or patch a skill, including its subagents. Background event runs can read skills but not write them. Nothing is saved while saving is off.
 - **Invisible characters.** Every save by Pi and every owner edit removes characters that hide text from a reader: zero-width characters, direction controls and Unicode tag characters. A joiner inside an emoji stays.
 - **Owner edits.** Once the owner edits a skill in Settings, Pi can no longer save over it or patch it. The call is refused and tells Pi to ask the owner first. The hidden-order check does not apply to the owner's own words.
+- **Owner skills.** The owner can add a skill under **Skills** with **New skill**. The server makes its name from the title the owner types, removes invisible characters, and refuses a name taken by a built-in guide or another skill, and card numbers, keys or links with logins. The skill is saved as owner-edited, so Pi can read it but never save over it. The memory model doesn't rewrite it, and the hidden-order check doesn't apply. It is saved while saving is off too, like a note the owner adds.
 - **Limits.** A body holds up to 6,000 characters and a description 200. Memory keeps up to 40 skills. When it's full, the skill used least recently that the owner hasn't edited is dropped. A built-in guide's name can't be reused.
 
-The owner sees, edits and forgets learned skills under **Skills** in **Settings → Memory**, and **Export** includes them. Clearing memory clears them too. The code is in [`src/server/learned-skills.ts`](https://github.com/n8n-io/nod/blob/main/src/server/learned-skills.ts).
+The owner sees, adds, edits and forgets learned skills under **Skills** in **Settings → Memory**, and **Export** includes them. Clearing memory clears them too. The code is in [`src/server/learned-skills.ts`](https://github.com/n8n-io/nod/blob/main/src/server/learned-skills.ts).
 
 :::caution[Skills come from what Nod read]
 Nod writes a skill from what it did and read, so a web page or an email can shape one. A skill is guidance, never permission. It never counts as the owner's words: the trust check does not see it, and the confirmation writer does not receive it. Saving a note still needs the owner's own messages, and forgetting a note, turning memory off or clearing it, and changes to schedules, notification rules and limits still go through the check.

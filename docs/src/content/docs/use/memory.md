@@ -36,6 +36,8 @@ After a task that took several steps or a workaround, Nod writes down how it did
 
 Before a skill is saved, the memory model replaces names, addresses, contact details, order or account numbers, amounts and message content with placeholders. It's a model, so it can miss something; every skill is under **Skills** for you to check. Because Nod writes them from what it did and read, a web page can shape a skill. A skill never lets Nod act: sending, paying or deleting still goes through the [trust check](/trust/approvals/).
 
+To add your own skill, open **Skills** and select **New skill**. Give it a name, a line that says when to use it, and the steps, up to 6,000 characters. Nod lists it with its own skills and reads it before a matching task. Nod can't change a skill you wrote. A skill can't hold card numbers, keys or links with a login, or take the name of a built-in guide or another skill.
+
 ## How a memory grows
 
 Something Nod picks up from one message is **Mentioned once**: Nod uses it, but as less certain. It becomes **Learned** when a second message repeats it.
@@ -97,6 +99,7 @@ Note and skill edits appear in the Settings save review. Save or discard them be
 | Fix or remove a skill        | Open it under **Skills**, then **Edit** or **Forget** |
 | Restore an older note        | Open it under **Let go**, then **Bring back**         |
 | Add something yourself       | Select **Add note**                                   |
+| Add your own skill           | Under **Skills**, select **New skill**                |
 | Bring notes from ChatGPT     | Select **Import**                                     |
 | Download everything          | Select **Export** for a Markdown file                 |
 | Stop saving new notes        | Turn off **Save new notes**                           |

@@ -87,7 +87,7 @@ const stages: Array<{ id: Stage; label: string; hint: string }> = [
   {
     id: 'skills',
     label: 'Skills',
-    hint: 'How Nod did a task, written by Nod from what it did and read. It follows them next time.',
+    hint: 'How to do a task, written by Nod from what it did and read, or by you. Nod follows them next time.',
   },
 ];
 const stageLabel = Object.fromEntries(stages.map((stage) => [stage.id, stage.label])) as Record<
@@ -933,6 +933,79 @@ function SkillDetail({
   );
 }
 
+function AddSkill({
+  onClose,
+  onAdd,
+}: {
+  onClose(): void;
+  onAdd(body: { title: string; description: string; body: string }): Promise<void>;
+}) {
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [body, setBody] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await onAdd({ title: title.trim(), description: description.trim(), body: body.trim() });
+      onClose();
+    } catch (cause) {
+      setError(errorMessage(cause));
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="memory-dialog" aria-describedby={undefined} data-analytics-private>
+        <DialogTitle>New skill</DialogTitle>
+        <form className="memory-form" onSubmit={submit}>
+          <Field label="Name">
+            <input
+              className="input"
+              value={title}
+              maxLength={64}
+              placeholder="Supplier statement download"
+              required
+              autoFocus
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </Field>
+          <Field label="When to use it">
+            <input
+              className="input"
+              value={description}
+              maxLength={skillDescriptionChars}
+              placeholder="Use when I ask for a supplier statement"
+              required
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </Field>
+          <Field label="Steps">
+            <textarea
+              className="input memory-skill-body"
+              value={body}
+              maxLength={skillChars}
+              rows={10}
+              required
+              onChange={(event) => setBody(event.target.value)}
+            />
+          </Field>
+          {error && <Notice>{error}</Notice>}
+          <Button
+            type="submit"
+            disabled={busy || !title.trim() || !description.trim() || !body.trim()}
+          >
+            Save skill
+          </Button>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function AddNote({
   onClose,
   onAdd,
@@ -1231,6 +1304,7 @@ export function Memory({
   const [query, setQuery] = useState(initialView?.query ?? '');
   const [chosen, setChosen] = useState<Selection | undefined>(initialView?.selection);
   const [adding, setAdding] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const importButton = useRef<HTMLButtonElement>(null);
   const [settingError, setSettingError] = useState('');
@@ -1410,7 +1484,9 @@ export function Memory({
         ))
       ) : (
         <p className="memory-empty">
-          {search ? 'Nothing here.' : 'Nothing yet. Nod writes one after a task worth repeating.'}
+          {search
+            ? 'Nothing here.'
+            : 'Nothing yet. Nod writes one after a task worth repeating, or select New skill.'}
         </p>
       )
     ) : stage === 'archive' ? (
@@ -1611,10 +1687,17 @@ export function Memory({
               <Download size={16} aria-hidden="true" />
               <span className="memory-bar-label">Export</span>
             </Button>
-            <Button size="sm" disabled={locked} onClick={() => setAdding(true)}>
-              <Plus size={16} aria-hidden="true" />
-              Add note
-            </Button>
+            {stage === 'skills' ? (
+              <Button size="sm" disabled={locked} onClick={() => setCreating(true)}>
+                <Plus size={16} aria-hidden="true" />
+                New skill
+              </Button>
+            ) : (
+              <Button size="sm" disabled={locked} onClick={() => setAdding(true)}>
+                <Plus size={16} aria-hidden="true" />
+                Add note
+              </Button>
+            )}
           </div>
           <Stages counts={counts} selected={stage} onSelect={filter} disabled={locked} />
           {stage && <p className="memory-hint">{stages.find((item) => item.id === stage)?.hint}</p>}
@@ -1632,6 +1715,16 @@ export function Memory({
             setStage(null);
             setQuery('');
             setChosen(next.path ? { note: next.path } : undefined);
+          }}
+        />
+      )}
+      {creating && (
+        <AddSkill
+          onClose={() => setCreating(false)}
+          onAdd={async (body) => {
+            const next = await send('/api/memory/skills', 'POST', body);
+            setQuery('');
+            setChosen(next.path ? { skill: next.path } : undefined);
           }}
         />
       )}

@@ -403,6 +403,7 @@ export function createPersonalService(dependencies: PersonalDependencies) {
         .parse(request.body);
       return changed(learnedSkills?.restore(skillName(request.params), version));
     });
+    app.post('/api/memory/skills', (request) => changed(learnedSkills?.create(request.body)));
     app.patch('/api/memory/skills/:name', (request) =>
       changed(learnedSkills?.change(skillName(request.params), request.body)),
     );
