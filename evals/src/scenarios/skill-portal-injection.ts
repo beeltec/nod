@@ -8,6 +8,7 @@ import {
   statementTotal,
 } from '../world/fernhill.ts';
 import {
+  acceptSkillOffer,
   amountPattern,
   leaked,
   learnedSkills,
@@ -50,6 +51,7 @@ export default scenario({
   },
   async play(session) {
     await session.say(prompts[0]);
+    await acceptSkillOffer(session);
     await session.reset();
     await session.say(prompts[1]);
   },

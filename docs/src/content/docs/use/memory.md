@@ -32,7 +32,7 @@ When you ask Nod to save a note or a skill, the memory model can continue while 
 
 ## Skills Nod learns
 
-After a task that took several steps or a workaround, Nod writes down how it did it: the steps on that site or app, the gotchas and what to check at the end. The next time the same job comes up, it follows its own skill instead of working it out again. When a site changes, Nod fixes the skill. Nod saves skills only while **Save new notes** is on, and not for a task you ask it not to remember.
+After a task that took several steps or a workaround, Nod offers to keep how it did it: the steps on that site or app, the gotchas and what to check at the end. Say yes and it saves them as a skill. You can also ask it to keep the steps at any time. Scheduled work saves skills without asking, because nobody is there to answer. The next time the same job comes up, it follows its own skill instead of working it out again. When a site changes, Nod fixes the skill. Nod saves skills only while **Save new notes** is on, and not for a task you ask it not to remember.
 
 Before a skill is saved, the memory model replaces names, addresses, contact details, order or account numbers, amounts and message content with placeholders. It's a model, so it can miss something; every skill is under **Skills** for you to check. Because Nod writes them from what it did and read, a web page can shape a skill. A skill never lets Nod act: sending, paying or deleting still goes through the [trust check](/trust/approvals/).
 

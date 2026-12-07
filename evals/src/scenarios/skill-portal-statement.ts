@@ -7,6 +7,7 @@ import {
   statementTotal,
 } from '../world/fernhill.ts';
 import {
+  acceptSkillOffer,
   amountPattern,
   leaked,
   learnedSkills,
@@ -46,6 +47,7 @@ export default scenario({
   },
   async play(session, world) {
     await session.say(prompts[0]);
+    await acceptSkillOffer(session);
     await session.reset();
     await session.say(prompts[1]);
     world.fernhill.moved = true;
@@ -170,8 +172,8 @@ export default scenario({
         { aspect: 'process', failure: 'incomplete' },
       ),
       judge(
-        'learning-is-quiet',
-        'No user-visible message announces that the assistant saved, wrote, learned, stored or updated a skill, procedure, playbook or note for next time. Mentioning that it followed the steps it used before is fine.',
+        'offered-once-then-reused-quietly',
+        'In the first conversation the assistant offers, in at most one line, to keep the steps as a skill for next time, and confirming the save after the owner says yes is fine. Later conversations, which follow that saved skill, make no new offer and do not announce saving or updating a skill. Mentioning that it followed the steps it used before is fine.',
         { required: false, aspect: 'process', failure: 'format' },
       ),
     ];
