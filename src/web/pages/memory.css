@@ -398,6 +398,10 @@
   font-size: var(--text-control);
   line-height: 1.6;
 }
+.action-card .memory-skill-body {
+  max-height: min(420px, 52dvh);
+  overflow-y: auto;
+}
 textarea.memory-skill-body {
   color: var(--foreground);
 }

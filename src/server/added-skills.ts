@@ -229,7 +229,8 @@ export async function createAddedSkills(
     CREATE TABLE IF NOT EXISTS added_skill_drafts (
       owner_id text NOT NULL, id uuid NOT NULL, preview jsonb NOT NULL,
       created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (owner_id, id)
-    )
+    );
+    ALTER TABLE added_skill_drafts ADD COLUMN IF NOT EXISTS shown_at timestamptz;
   `);
   const owner = options.ownerId;
   const remembered = (operation: MemoryChange['operation'], actor: 'owner' | 'agent' = 'owner') =>
@@ -358,27 +359,37 @@ export async function createAddedSkills(
   async function draftView(id: string) {
     const row = (
       await pool.query<{ preview: AddedSkillPreview }>(
-        'SELECT preview FROM added_skill_drafts WHERE owner_id=$1 AND id=$2',
+        'UPDATE added_skill_drafts SET shown_at=COALESCE(shown_at,now()) WHERE owner_id=$1 AND id=$2 RETURNING preview',
         [owner, z.uuid().parse(id)],
       )
     ).rows[0];
     return row?.preview ?? fail('This skill is no longer waiting to be added.', 404);
   }
 
-  async function checkDraft(raw: unknown, client: Pick<Pool, 'query'> = pool, take = false) {
+  async function checkDraft(
+    raw: unknown,
+    client: Pick<Pool, 'query'> = pool,
+    take = false,
+    answered = take,
+  ) {
     const input = z
       .object({ draftId: z.uuid(), hash: z.string().regex(/^[0-9a-f]{64}$/) })
       .passthrough()
       .parse(raw);
     const row = (
-      await client.query<{ preview: AddedSkillPreview }>(
+      await client.query<{ preview: AddedSkillPreview; shown: boolean }>(
         take
-          ? 'DELETE FROM added_skill_drafts WHERE owner_id=$1 AND id=$2 RETURNING preview'
-          : 'SELECT preview FROM added_skill_drafts WHERE owner_id=$1 AND id=$2',
+          ? 'DELETE FROM added_skill_drafts WHERE owner_id=$1 AND id=$2 RETURNING preview,shown_at IS NOT NULL AS shown'
+          : 'SELECT preview,shown_at IS NOT NULL AS shown FROM added_skill_drafts WHERE owner_id=$1 AND id=$2',
         [owner, input.draftId],
       )
     ).rows[0];
     if (!row) fail('This skill is no longer waiting to be added.', 404);
+    if (answered && !row.shown)
+      fail(
+        'The owner has not seen this skill yet. They can open the card in the Nod app to see it.',
+        409,
+      );
     const skill = row.preview;
     if (hashOf(skill) !== input.hash || skill.hash !== input.hash)
       fail('The skill changed after you reviewed it.', 409);
@@ -444,6 +455,10 @@ export async function createAddedSkills(
   }
 
   async function index() {
+    await pool.query(
+      "DELETE FROM added_skill_drafts WHERE owner_id=$1 AND created_at < now() - interval '1 day'",
+      [owner],
+    );
     return (await rows())
       .filter(inUse)
       .map(({ name, description }) => ({ name, description: `${description} (added skill)` }));

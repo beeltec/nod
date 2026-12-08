@@ -352,6 +352,7 @@ export async function createApprovals(
     args: Record<string, unknown>,
     expectedRevision?: number,
     client?: PoolClient,
+    answered?: boolean,
   ) => Promise<void>,
   interpret?: (reply: string, signal?: AbortSignal) => Promise<boolean | undefined>,
   describe?: (
@@ -1037,6 +1038,7 @@ export async function createApprovals(
           selected.args,
           selected.expected_revision ?? undefined,
           client,
+          true,
         );
       })().then(
         () => undefined,

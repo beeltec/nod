@@ -1990,6 +1990,9 @@ test(
       'Pasted in chat',
     );
     assert.equal(await drafts(), 1);
+    await pool.query("UPDATE added_skill_drafts SET created_at=now() - interval '2 days'");
+    await added.index();
+    assert.equal(await drafts(), 0);
 
     const other = await createAddedSkills(pool, {
       ownerId: 'other-owner',
