@@ -2815,7 +2815,7 @@ test('speech honors the selected OpenAI voice and refuses voices from another en
   assert.equal(requests.length, 1);
 });
 
-test('automatic speech selects the spoken language within the current provider and cancels pending selection', async () => {
+test('automatic speech selects the spoken language within the current provider, refuses a language it has no voice for, and cancels pending selection', async () => {
   const { speechVoices } = await import('../src/shared/speech.ts');
   const provider = { voices: speechVoices, defaultVoice: 'local:af_heart' };
   let calls = 0;
@@ -2832,8 +2832,10 @@ test('automatic speech selects the spoken language within the current provider a
   assert.equal(await select(), 'local:ff_siwis');
   for (language of ['FR', ' FR_fr ', 'fr-FR-u-ca-gregory'])
     assert.equal(await select(), 'local:ff_siwis');
-  for (language of ['ja-JP', null, 42, 'local:pf_dora', 'fr--FR', 'fr/<script>'])
+  for (language of [null, 42, 'local:pf_dora', 'fr--FR', 'fr/<script>'])
     assert.equal(await select(), 'local:af_heart');
+  for (language of ['ja-JP', 'de-DE', 'de'])
+    await assert.rejects(select(), /don't speak this reply's language/);
   const before = calls;
   assert.equal(
     await automaticSpeechVoice(
