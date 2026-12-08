@@ -60,6 +60,7 @@ const BrowserHandoff = lazy(() =>
 import { AudioPlayer } from './audio-player';
 import { AnswerChoices, ChoiceAnswer, type AnswerChoicesProps } from './answer-choices';
 import { ApprovalCard, ApprovalChoiceCard, ApprovalFields, CodeRequestCard } from './action-card';
+import { SkillApprovalCard } from './added-skill-review';
 import { MessageLinkTooltip } from './message-link-tooltip';
 import { Tooltip } from './tooltip';
 import type { ImagePreview } from './attachment-images';
@@ -1272,15 +1273,29 @@ export const MessageBubble = memo(function MessageBubble({
               />
             </CardPickContext.Provider>
           )}
-        {message.role === 'assistant' && !streaming && message.approval?.fields && (
-          <ApprovalCard approval={message.approval} disabled={answersDisabled} onAnswer={onApprove}>
-            <ApprovalFields
-              fields={message.approval.fields}
-              body={message.approval.body}
-              bodyCut={message.approval.bodyCut}
-            />
-          </ApprovalCard>
+        {message.role === 'assistant' && !streaming && message.approval?.skillDraft && (
+          <SkillApprovalCard
+            approval={message.approval}
+            disabled={answersDisabled}
+            onAnswer={onApprove}
+          />
         )}
+        {message.role === 'assistant' &&
+          !streaming &&
+          message.approval?.fields &&
+          !message.approval.skillDraft && (
+            <ApprovalCard
+              approval={message.approval}
+              disabled={answersDisabled}
+              onAnswer={onApprove}
+            >
+              <ApprovalFields
+                fields={message.approval.fields}
+                body={message.approval.body}
+                bodyCut={message.approval.bodyCut}
+              />
+            </ApprovalCard>
+          )}
         {message.role === 'assistant' && !streaming && codeRequest && <CodeRequestCard />}
         {quote &&
           onReply &&

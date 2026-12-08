@@ -14752,7 +14752,7 @@ test('invalid tool calls stop before another model request and a valid repair re
             assert.match(
               error.message,
               toolName === 'skills'
-                ? /expected one of \["list","read","save","patch"\]/
+                ? /expected one of \["list","read","save","patch","add"\]/
                 : toolName === 'sign_in'
                   ? /kind: expected "otp"/
                   : /\/doneWhen:/,

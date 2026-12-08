@@ -40,6 +40,8 @@ To add your own skill, open **Skills** and select **New skill**. Give it a name,
 
 To use a skill written for another agent, such as a `SKILL.md`, open **Skills**, select **Import** and paste its text. Nod shows the skill as it will keep it before anything is saved. It keeps the words as written. It leaves out commands meant to run, such as `bash` blocks and settings like `allowed-tools`, and lists what it left out. It notes tools Nod doesn't have and files that weren't added, and warns when the text reads like a hidden instruction. Select **Add skill** to keep it. Nod reads an added skill before a matching task, like its own skills, and it can't act on one without your OK. Nod can't change an added skill. If its text changes outside Nod, Nod stops using it and marks it **Needs your OK** until you open it and select **Use this skill**. You can keep up to 40 added skills, next to Nod's 40.
 
+You can also paste a skill in the chat, or send a link to a `SKILL.md` file or a GitHub folder that holds one, and ask Nod to add it. Nod shows a card with the whole skill, what it left out and any warning. Nothing is kept until you approve that card in the Nod app. Nod reads a link only when you sent it in that chat. A skill Nod wrote itself in the chat, such as a shorter version of a long one, shows as written by Nod.
+
 Nod keeps up to 40 skills. When it needs room, the skill it used least recently moves to **Let go**. Skills you wrote or edited never move. Open a skill under **Let go** and select **Bring back** to use it again, or **Forget** to delete it. When memory reaches its size limit, the oldest entries in **Let go** drop off first. If memory is that full, a skill moved out to make room can drop off at once.
 
 ## How a memory grows
@@ -93,21 +95,21 @@ Open **Details** on a note or skill to see its updated date and source. **View m
 
 Note and skill edits appear in the Settings save review. Save or discard them before selecting another memory item. Saving preserves any further edits you make while the request finishes.
 
-| To                             | Do this                                               |
-| ------------------------------ | ----------------------------------------------------- |
-| Fix a note                     | Select **Edit**                                       |
-| Tell Nod a guess is right      | Open note options, then **Confirm note**              |
-| Keep a note only for a while   | Open note options, then **Set end date**              |
-| Stop using a note for now      | Open note options, then **Archive note**              |
-| Remove a note for good         | Open note options, then **Forget note**               |
-| Fix or remove a skill          | Open it under **Skills**, then **Edit** or **Forget** |
-| Restore an older note or skill | Open it under **Let go**, then **Bring back**         |
-| Add something yourself         | Select **Add note**                                   |
-| Add your own skill             | Under **Skills**, select **New skill**                |
-| Add a skill from another agent | Under **Skills**, select **Import** and paste it      |
-| Bring notes from ChatGPT       | Select **Import**                                     |
-| Download everything            | Select **Export** for a Markdown file                 |
-| Stop saving new notes          | Turn off **Save new notes**                           |
+| To                             | Do this                                                                               |
+| ------------------------------ | ------------------------------------------------------------------------------------- |
+| Fix a note                     | Select **Edit**                                                                       |
+| Tell Nod a guess is right      | Open note options, then **Confirm note**                                              |
+| Keep a note only for a while   | Open note options, then **Set end date**                                              |
+| Stop using a note for now      | Open note options, then **Archive note**                                              |
+| Remove a note for good         | Open note options, then **Forget note**                                               |
+| Fix or remove a skill          | Open it under **Skills**, then **Edit** or **Forget**                                 |
+| Restore an older note or skill | Open it under **Let go**, then **Bring back**                                         |
+| Add something yourself         | Select **Add note**                                                                   |
+| Add your own skill             | Under **Skills**, select **New skill**                                                |
+| Add a skill from another agent | Under **Skills**, select **Import** and paste it, or paste it or its link in the chat |
+| Bring notes from ChatGPT       | Select **Import**                                                                     |
+| Download everything            | Select **Export** for a Markdown file                                                 |
+| Stop saving new notes          | Turn off **Save new notes**                                                           |
 
 You can also tell Nod in chat, for example "forget my old address" or "stop remembering things".
 

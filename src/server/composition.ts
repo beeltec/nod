@@ -1079,6 +1079,12 @@ async function initializeApplication(
     builtIn: builtInSkillNames,
     learnedNames: async () => (await memory.load()).skills.map((skill) => skill.name),
     analytics: captureAnalytics,
+    ...(adapters.linkPreviews?.text
+      ? {
+          fetchText: (url: string, signal?: AbortSignal) =>
+            adapters.linkPreviews!.text!(url, signal),
+        }
+      : {}),
   });
   const learnedSkills = createLearnedSkills({
     memory,
@@ -1659,86 +1665,92 @@ async function initializeApplication(
               )
             : action === 'NOD_limits_update'
               ? withTurnLock(turnLock, (client) => ledger.setLimits(args, 'agent', client))
-              : scheduleWrite
-                ? transaction(
-                    async (client) => {
-                      if ((await lockThread(client)).id !== provenance.threadId)
-                        throw Object.assign(
-                          new Error('The instruction conversation is no longer active.'),
-                          { notRun: true },
-                        );
-                      return withTurnLock(
-                        turnLock,
-                        (locked) =>
-                          personal.manage(action.slice('NOD_'.length), args, provenance, {
-                            client: locked,
-                          }),
-                        client,
-                      );
-                    },
-                    pool,
-                    provenance.signal,
-                  )
-                : lockedWrite
-                  ? withTurnLock(turnLock, (client) =>
-                      personal.manage(action.slice('NOD_'.length), args, provenance, {
-                        client,
-                        ...(provenance.details?.currentNotificationRule === undefined
-                          ? {}
-                          : {
-                              expectedNotificationRule: String(
-                                provenance.details.currentNotificationRule,
-                              ),
+              : action === 'NOD_skill_add'
+                ? withTurnLock(turnLock, (client) => addedSkills.addDraft(args, client))
+                : scheduleWrite
+                  ? transaction(
+                      async (client) => {
+                        if ((await lockThread(client)).id !== provenance.threadId)
+                          throw Object.assign(
+                            new Error('The instruction conversation is no longer active.'),
+                            { notRun: true },
+                          );
+                        return withTurnLock(
+                          turnLock,
+                          (locked) =>
+                            personal.manage(action.slice('NOD_'.length), args, provenance, {
+                              client: locked,
                             }),
-                        ...(provenance.details?.currentRules === undefined
-                          ? {}
-                          : { expectedRules: String(provenance.details.currentRules) }),
-                      }),
+                          client,
+                        );
+                      },
+                      pool,
+                      provenance.signal,
                     )
-                  : action.startsWith('NOD_')
-                    ? personal.manage(action.slice('NOD_'.length), args, provenance)
-                    : (async () => {
-                        integrations.serviceWait('action', action);
-                        const turn = { threadId: provenance.threadId, turnId: provenance.turnId };
-                        const { verifiedBinding, validateCalendar } =
-                          await approvalTargets.verifyConfirmedTarget(action, args, provenance);
-                        const ready = hasWorkspaceFiles(args)
-                          ? await integrations
-                              .prepare(ownerId, action, args, turn, provenance.signal)
-                              .catch((error: unknown) => {
-                                throw Object.assign(
-                                  error instanceof Error ? error : new Error(String(error)),
-                                  { notRun: true },
+                  : lockedWrite
+                    ? withTurnLock(turnLock, (client) =>
+                        personal.manage(action.slice('NOD_'.length), args, provenance, {
+                          client,
+                          ...(provenance.details?.currentNotificationRule === undefined
+                            ? {}
+                            : {
+                                expectedNotificationRule: String(
+                                  provenance.details.currentNotificationRule,
+                                ),
+                              }),
+                          ...(provenance.details?.currentRules === undefined
+                            ? {}
+                            : { expectedRules: String(provenance.details.currentRules) }),
+                        }),
+                      )
+                    : action.startsWith('NOD_')
+                      ? personal.manage(action.slice('NOD_'.length), args, provenance)
+                      : (async () => {
+                          integrations.serviceWait('action', action);
+                          const turn = { threadId: provenance.threadId, turnId: provenance.turnId };
+                          const { verifiedBinding, validateCalendar } =
+                            await approvalTargets.verifyConfirmedTarget(action, args, provenance);
+                          const ready = hasWorkspaceFiles(args)
+                            ? await integrations
+                                .prepare(ownerId, action, args, turn, provenance.signal)
+                                .catch((error: unknown) => {
+                                  throw Object.assign(
+                                    error instanceof Error ? error : new Error(String(error)),
+                                    { notRun: true },
+                                  );
+                                })
+                            : args;
+                          const result = await integrations.executeApproved(
+                            ownerId,
+                            action,
+                            ready,
+                            turn,
+                            provenance.signal,
+                            verifiedBinding,
+                            validateCalendar,
+                          );
+                          await ledger.action(
+                            provenance.turnId,
+                            action,
+                            provenance.basis ?? { kind: 'approved' },
+                            actionTarget(action, args, provenance.details),
+                            objectIds(result),
+                          );
+                          return privateEmailResult(
+                            (
+                              await saveIntegrationFiles(result, async (file) => {
+                                const name = `${randomUUID()}-${basename(file.name)}`;
+                                await workspace.writeArtifact(
+                                  provenance.threadId,
+                                  name,
+                                  file.bytes,
                                 );
+                                return name;
                               })
-                          : args;
-                        const result = await integrations.executeApproved(
-                          ownerId,
-                          action,
-                          ready,
-                          turn,
-                          provenance.signal,
-                          verifiedBinding,
-                          validateCalendar,
-                        );
-                        await ledger.action(
-                          provenance.turnId,
-                          action,
-                          provenance.basis ?? { kind: 'approved' },
-                          actionTarget(action, args, provenance.details),
-                          objectIds(result),
-                        );
-                        return privateEmailResult(
-                          (
-                            await saveIntegrationFiles(result, async (file) => {
-                              const name = `${randomUUID()}-${basename(file.name)}`;
-                              await workspace.writeArtifact(provenance.threadId, name, file.bytes);
-                              return name;
-                            })
-                          ).value,
-                          mailCheck,
-                        );
-                      })());
+                            ).value,
+                            mailCheck,
+                          );
+                        })());
       if (action.startsWith('NOD_') && action !== 'NOD_vault_allow')
         await ledger.action(
           provenance.turnId,
@@ -1757,6 +1769,7 @@ async function initializeApplication(
       )
         return;
       if (action === 'NOD_limits_update') limitsInput.parse(args);
+      else if (action === 'NOD_skill_add') await addedSkills.checkDraft(args, client);
       else if (action.startsWith('NOD_')) {
         if (
           ['NOD_schedule_update', 'NOD_schedule_pause', 'NOD_schedule_cancel'].includes(action) &&
@@ -2533,6 +2546,7 @@ async function initializeApplication(
         triage,
         describeModelChoice,
         learnedSkills,
+        addedSkills,
         turnUsedSkills,
         learning,
         getChannels: () => channels,

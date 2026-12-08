@@ -111,6 +111,7 @@ function chatConfirmationSql(match: string, delivered = false) {
         delivered ? ` OR ${deliveredSql('a.confirmation_message_id', '$2', '$4')}` : ''
       })
     AND EXISTS (SELECT 1 FROM messages c WHERE c.id=a.confirmation_message_id AND c.owner_id=a.owner_id AND c.hidden_at IS NULL)
+    AND (a.action<>'NOD_skill_add' OR $4='web')
     AND (to_jsonb(u)->>'task_id' IS NULL OR NOT EXISTS (
       SELECT 1 FROM turns n WHERE n.owner_id=u.owner_id AND n.session_id=u.session_id AND n.id<>u.id
         AND n.source IN ('user','task') AND n.message_id IS NOT NULL AND n.status IN ('queued','running')))`;
@@ -330,7 +331,7 @@ export function confirmationChangedEvent(
           ? ('browser' as const)
           : action === 'NOD_vault_allow'
             ? ('sign_in' as const)
-            : action.startsWith('NOD_memory_')
+            : action.startsWith('NOD_memory_') || action === 'NOD_skill_add'
               ? ('memory' as const)
               : action.startsWith('NOD_')
                 ? ('settings' as const)

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import {
@@ -13,6 +13,13 @@ import { skillBody, skillDescription, skillName, unsafe } from './memory-tree.ts
 
 const maxAdded = 40;
 const pasted = 'Pasted in Settings';
+const pastedInChat = 'Pasted in chat';
+const writtenByNod = 'Written by Nod in chat';
+const draftInput = z.union([
+  z.object({ text: z.string().min(1).max(100_000) }).strict(),
+  z.object({ url: z.string().min(1).max(2048) }).strict(),
+]);
+const flat = (value: string) => value.replace(/\s+/g, ' ').trim();
 const shellLanguages = new Set([
   'bash',
   'sh',
@@ -51,6 +58,34 @@ type Row = {
   hash: string;
   added_at: Date;
 };
+
+export function skillFileUrl(raw: string) {
+  const url = URL.parse(raw);
+  if (!url || url.protocol !== 'https:' || url.username || url.password)
+    fail('Send an https link to a SKILL.md file or a GitHub folder that holds one.');
+  const parts = url.pathname
+    .split('/')
+    .filter(Boolean)
+    .map((part) => {
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return fail('The link has a path Nod does not follow.');
+      }
+    });
+  if (
+    parts.some((part) => part === '.' || part === '..' || part.includes('/') || part.includes('\\'))
+  )
+    fail('The link has a path Nod does not follow.');
+  const github = url.hostname === 'github.com' && ['blob', 'tree'].includes(parts[2] ?? '');
+  const path = github ? [parts[0], parts[1], ...parts.slice(3)] : parts;
+  if (github && parts[2] === 'tree') path.push('SKILL.md');
+  if (path.at(-1) !== 'SKILL.md' || path.length < (github ? 4 : 1))
+    fail('Send a link to a SKILL.md file or a GitHub folder that holds one.');
+  return github
+    ? `https://raw.githubusercontent.com/${path.map(encodeURIComponent).join('/')}`
+    : `${url.origin}${url.pathname}`;
+}
 
 function fail(message: string, statusCode = 400): never {
   throw Object.assign(new Error(message), { statusCode });
@@ -161,6 +196,20 @@ export function previewSkill(raw: string, source: string): AddedSkillPreview {
   };
 }
 
+function keepable(skill: { name: string; description: string; body: string }) {
+  const description = skillDescription.safeParse(skill.description);
+  const body = skillBody.safeParse(skill.body);
+  if (
+    !skillName.safeParse(skill.name).success ||
+    !description.success ||
+    !body.success ||
+    visibleText(skill.body) !== skill.body
+  )
+    fail('The skill holds text Nod can’t keep. Forget it and add it again.');
+  if (unsafe(description.data, body.data))
+    fail('A skill can’t hold card numbers, keys or links with a login.');
+}
+
 export async function createAddedSkills(
   pool: Pool,
   options: {
@@ -168,6 +217,7 @@ export async function createAddedSkills(
     builtIn: readonly string[];
     learnedNames(): Promise<string[]>;
     analytics?: CaptureAnalytics;
+    fetchText?: (url: string, signal?: AbortSignal) => Promise<string>;
   },
 ) {
   await pool.query(`
@@ -175,17 +225,21 @@ export async function createAddedSkills(
       owner_id text NOT NULL, name text NOT NULL, description text NOT NULL, body text NOT NULL,
       source text NOT NULL, hash text NOT NULL, added_at timestamptz NOT NULL DEFAULT now(),
       used_at timestamptz, PRIMARY KEY (owner_id, name)
+    );
+    CREATE TABLE IF NOT EXISTS added_skill_drafts (
+      owner_id text NOT NULL, id uuid NOT NULL, preview jsonb NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (owner_id, id)
     )
   `);
   const owner = options.ownerId;
-  const remembered = (operation: MemoryChange['operation']) =>
+  const remembered = (operation: MemoryChange['operation'], actor: 'owner' | 'agent' = 'owner') =>
     options.analytics?.({
       event: 'memory_changed',
-      properties: { kind: 'skill', operation, actor: 'owner' },
+      properties: { kind: 'skill', operation, actor },
     });
-  const rows = async () =>
+  const rows = async (client: Pick<Pool, 'query'> = pool) =>
     (
-      await pool.query<Row>(
+      await client.query<Row>(
         'SELECT name,description,body,source,hash,added_at FROM added_skills WHERE owner_id=$1 ORDER BY added_at DESC, name',
         [owner],
       )
@@ -211,17 +265,138 @@ export async function createAddedSkills(
     }));
   }
 
-  async function names() {
-    return (await rows()).map((skill) => skill.name);
+  async function names(client?: Pick<Pool, 'query'>) {
+    return (await rows(client)).map((skill) => skill.name);
+  }
+
+  async function available(result: AddedSkillPreview, client?: Pick<Pool, 'query'>) {
+    if (options.builtIn.includes(result.name))
+      fail('That name belongs to a built-in guide. Change the name: line.', 409);
+    if ([...(await options.learnedNames()), ...(await names(client))].includes(result.name))
+      fail('A skill with this name already exists. Change the name: line.', 409);
+    return result;
   }
 
   async function preview(raw: unknown) {
-    const result = previewSkill(previewInput.parse(raw).text, pasted);
-    if (options.builtIn.includes(result.name))
-      fail('That name belongs to a built-in guide. Change the name: line.', 409);
-    if ([...(await options.learnedNames()), ...(await names())].includes(result.name))
-      fail('A skill with this name already exists. Change the name: line.', 409);
-    return result;
+    return available(previewSkill(previewInput.parse(raw).text, pasted));
+  }
+
+  async function draft(
+    raw: unknown,
+    turn: { threadId: string; turnId: string },
+    lock: <T>(operation: (client: Pick<Pool, 'query'>) => Promise<T>) => Promise<T>,
+    signal?: AbortSignal,
+  ) {
+    const input = draftInput.parse(raw);
+    const turnRow = (
+      await pool.query<{ channel: string | null }>(
+        'SELECT channel FROM turns WHERE id=$1 AND owner_id=$2 AND thread_id=$3',
+        [turn.turnId, owner, turn.threadId],
+      )
+    ).rows[0];
+    if (!turnRow) fail('This turn is no longer running.');
+    if (turnRow.channel && turnRow.channel !== 'web')
+      fail('Nod can show the whole skill only in the Nod app. Ask there to add it.');
+    const said = (
+      await pool.query<{ text: string }>(
+        `SELECT m.text FROM messages m JOIN turns t ON t.id=m.turn_id AND t.owner_id=m.owner_id AND t.source='user'
+         WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.role='user' AND m.hidden_at IS NULL
+         ORDER BY m.created_at DESC LIMIT 10`,
+        [owner, turn.threadId],
+      )
+    ).rows.map((row) => row.text);
+    let text: string;
+    let source: string;
+    if ('url' in input) {
+      const link = new RegExp(
+        `(?:^|[\\s<(\\["'])${input.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[.,!?;:]*(?:$|[\\s>)\\]"']))`,
+      );
+      if (!said.some((message) => link.test(message)))
+        fail('Nod fetches a skill only from a link the owner sent in this chat.');
+      if (!options.fetchText) fail('Nod cannot fetch links here.');
+      const address = skillFileUrl(input.url);
+      text = await options
+        .fetchText(address, signal)
+        .catch((error: unknown) =>
+          fail(
+            `The link could not be read: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+      source = input.url;
+    } else {
+      text = input.text;
+      const words = flat(visibleText(text));
+      source = said.some((message) => flat(visibleText(message)).includes(words))
+        ? pastedInChat
+        : writtenByNod;
+    }
+    let result: AddedSkillPreview;
+    try {
+      result = await available(previewSkill(text, source));
+    } catch (error) {
+      if (error instanceof Error && /Nod keeps skills up to/.test(error.message))
+        fail(
+          `${error.message} Offer the owner a shorter version and add that text instead. It will show as written by Nod.`,
+        );
+      throw error;
+    }
+    const id = randomUUID();
+    await lock(async (client) => {
+      await client.query(
+        "DELETE FROM added_skill_drafts WHERE owner_id=$1 AND created_at < now() - interval '1 day'",
+        [owner],
+      );
+      await client.query('INSERT INTO added_skill_drafts(owner_id,id,preview) VALUES($1,$2,$3)', [
+        owner,
+        id,
+        JSON.stringify(result),
+      ]);
+    });
+    return { draftId: id, name: result.name, source: result.source, hash: result.hash };
+  }
+
+  async function draftView(id: string) {
+    const row = (
+      await pool.query<{ preview: AddedSkillPreview }>(
+        'SELECT preview FROM added_skill_drafts WHERE owner_id=$1 AND id=$2',
+        [owner, z.uuid().parse(id)],
+      )
+    ).rows[0];
+    return row?.preview ?? fail('This skill is no longer waiting to be added.', 404);
+  }
+
+  async function checkDraft(raw: unknown, client: Pick<Pool, 'query'> = pool, take = false) {
+    const input = z
+      .object({ draftId: z.uuid(), hash: z.string().regex(/^[0-9a-f]{64}$/) })
+      .passthrough()
+      .parse(raw);
+    const row = (
+      await client.query<{ preview: AddedSkillPreview }>(
+        take
+          ? 'DELETE FROM added_skill_drafts WHERE owner_id=$1 AND id=$2 RETURNING preview'
+          : 'SELECT preview FROM added_skill_drafts WHERE owner_id=$1 AND id=$2',
+        [owner, input.draftId],
+      )
+    ).rows[0];
+    if (!row) fail('This skill is no longer waiting to be added.', 404);
+    const skill = row.preview;
+    if (hashOf(skill) !== input.hash || skill.hash !== input.hash)
+      fail('The skill changed after you reviewed it.', 409);
+    keepable(skill);
+    await available(skill, client);
+    if ((await names(client)).length >= maxAdded)
+      fail(`You have ${maxAdded} added skills. Forget one first.`);
+    return skill;
+  }
+
+  async function addDraft(raw: unknown, client: Pick<Pool, 'query'> = pool) {
+    const skill = await checkDraft(raw, client, true);
+    await client.query(
+      'INSERT INTO added_skills(owner_id,name,description,body,source,hash) VALUES($1,$2,$3,$4,$5,$6)',
+      [owner, skill.name, skill.description, skill.body, skill.source, skill.hash],
+    );
+    remembered('create', 'agent');
+    return { added: skill.name };
   }
 
   async function add(raw: unknown) {
@@ -245,12 +420,7 @@ export async function createAddedSkills(
     const { hash } = confirmInput.parse(raw);
     const skill = (await row(name)) ?? fail('This skill is no longer in memory.', 404);
     if (hashOf(skill) !== hash) fail('The skill changed. Review it again.', 409);
-    const description = skillDescription.safeParse(skill.description);
-    const body = skillBody.safeParse(skill.body);
-    if (!description.success || !body.success || visibleText(skill.body) !== skill.body)
-      fail('The skill holds text Nod can’t keep. Forget it and add it again.');
-    if (unsafe(description.data, body.data))
-      fail('A skill can’t hold card numbers, keys or links with a login.');
+    keepable(skill);
     await pool.query('UPDATE added_skills SET hash=$3 WHERE owner_id=$1 AND name=$2', [
       owner,
       skill.name,
@@ -270,6 +440,7 @@ export async function createAddedSkills(
 
   async function clear(client?: PoolClient) {
     await (client ?? pool).query('DELETE FROM added_skills WHERE owner_id=$1', [owner]);
+    await (client ?? pool).query('DELETE FROM added_skill_drafts WHERE owner_id=$1', [owner]);
   }
 
   async function index() {
@@ -298,7 +469,21 @@ export async function createAddedSkills(
     };
   }
 
-  return { list, names, preview, add, confirm, forget, clear, index, read };
+  return {
+    list,
+    names,
+    preview,
+    draft,
+    draftView,
+    checkDraft,
+    addDraft,
+    add,
+    confirm,
+    forget,
+    clear,
+    index,
+    read,
+  };
 }
 
 export type AddedSkills = Awaited<ReturnType<typeof createAddedSkills>>;

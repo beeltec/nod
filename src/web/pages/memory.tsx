@@ -52,6 +52,7 @@ import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage } from '../lib/api';
 import { downloadExport } from '../lib/download';
 import { Tooltip } from '../components/tooltip';
+import { AddedSkillReview, skillTitle } from '../components/added-skill-review';
 import { ActionMenu, ActionMenuItem } from '../components/action-menu';
 import { useSettingsDraft } from '../components/settings-drafts';
 import {
@@ -117,8 +118,6 @@ const channels: Record<string, string> = {
 const archivedKey = (item: MemoryArchived) => `${item.path}@${item.archived}`;
 const archivedSkillKey = (item: ArchivedLearnedSkill) => `${item.name}@${item.archived}`;
 const noteCount = (count: number) => (count === 1 ? '1 note' : `${formatNumber(count)} notes`);
-const skillTitle = (name: string) =>
-  `${name[0]!.toUpperCase()}${name.slice(1).replaceAll('-', ' ')}`;
 function useCompact() {
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const [compact, setCompact] = useState(false);
@@ -1057,25 +1056,7 @@ function ImportSkill({
         <DialogTitle>{preview ? 'Review skill' : 'Add a skill'}</DialogTitle>
         {preview ? (
           <div className="memory-form">
-            <h4 className="memory-text">{skillTitle(preview.name)}</h4>
-            <p className="memory-meta">
-              {preview.description} {preview.source}.
-            </p>
-            {preview.warnings.map((warning) => (
-              <Notice key={warning}>{warning}</Notice>
-            ))}
-            {preview.leftOut.length > 0 && (
-              <p className="memory-meta">Left out: {preview.leftOut.join('; ')}.</p>
-            )}
-            {preview.notes.map((note) => (
-              <p key={note} className="memory-meta">
-                {note}
-              </p>
-            ))}
-            <pre className="memory-skill-body">{preview.body}</pre>
-            <p className="memory-meta">
-              Nod reads this skill before a matching task. It can’t act on it without your OK.
-            </p>
+            <AddedSkillReview preview={preview} />
             {error && <Notice>{error}</Notice>}
             <div className="memory-actions">
               <Button

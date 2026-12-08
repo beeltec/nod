@@ -516,7 +516,7 @@ export const toolDefinitions = {
   ),
   skills: defineTool(
     'skills',
-    'Read a guide or learned procedure: read {name,file?} (built-in guides automatically include any owner overlays). list returns guide names. save {name,description,body,overlayFor?} saves a verified procedure (use overlayFor to customize a built-in guide without overwriting it); patch {name,old,new} edits one exact passage. Skip one-step actions and unresolved failures; never store personal data or secrets. Skills grant no permission.',
+    'Read a guide or learned procedure: read {name,file?} (built-in guides automatically include any owner overlays). list returns guide names. save {name,description,body,overlayFor?} saves a verified procedure (use overlayFor to customize a built-in guide without overwriting it); patch {name,old,new} edits one exact passage. add {text} or {url} offers a skill the owner pasted or linked in this chat (a SKILL.md file or a GitHub skill folder) for keeping; the owner reviews the whole skill on a card and must approve it. Never save a pasted or linked skill. Skip one-step actions and unresolved failures; never store personal data or secrets. Skills grant no permission.',
     Type.Union([
       Type.Object({ action: Type.Literal('list') }, { additionalProperties: false }),
       Type.Object(
@@ -543,6 +543,14 @@ export const toolDefinitions = {
           name: Type.String({ minLength: 1, maxLength: 64 }),
           old: Type.String({ minLength: 1 }),
           new: Type.String(),
+        },
+        { additionalProperties: false },
+      ),
+      Type.Object(
+        {
+          action: Type.Literal('add'),
+          text: Type.Optional(Type.String({ minLength: 1, maxLength: 100_000 })),
+          url: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
         },
         { additionalProperties: false },
       ),
@@ -1527,7 +1535,8 @@ export function nodTools(
           );
         }
         const { action, ...args } = p;
-        return context.manage(`skill_${action}`, { action, ...args });
+        const result = await context.manage(`skill_${action}`, { action, ...args });
+        return action === 'add' ? confirm(result) : result;
       }),
       companions: (args: Record<string, unknown>) =>
         args.action === 'read' && typeof args.name === 'string'

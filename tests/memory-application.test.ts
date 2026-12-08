@@ -28,7 +28,7 @@ import { createHistorySearch } from '../src/server/history.ts';
 import { createMemoryRecall } from '../src/server/memory-recall.ts';
 import { createWritingStyleLearning } from '../src/server/writing-style.ts';
 import { createLearnedSkills } from '../src/server/learned-skills.ts';
-import { createAddedSkills, previewSkill } from '../src/server/added-skills.ts';
+import { createAddedSkills, previewSkill, skillFileUrl } from '../src/server/added-skills.ts';
 import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 import { accessCookie, accessKey } from '../src/server/access.ts';
 import Fastify from 'fastify';
@@ -1837,6 +1837,27 @@ test('a pasted skill keeps its words, leaves out what runs and notes what does n
     () => previewSkill(`---\nname: Flow\ndescription: ${'d'.repeat(201)}\n---\nSteps.`, 'x'),
     /201 characters/,
   );
+  assert.equal(
+    skillFileUrl('https://github.com/fernway/skills/tree/main/invoice'),
+    'https://raw.githubusercontent.com/fernway/skills/main/invoice/SKILL.md',
+  );
+  assert.equal(
+    skillFileUrl('https://github.com/fernway/skills/blob/main/invoice/SKILL.md?plain=1'),
+    'https://raw.githubusercontent.com/fernway/skills/main/invoice/SKILL.md',
+  );
+  assert.equal(
+    skillFileUrl('https://skills.example/invoice/SKILL.md?x=1#top'),
+    'https://skills.example/invoice/SKILL.md',
+  );
+  for (const link of [
+    'http://skills.example/SKILL.md',
+    'https://user:pass@skills.example/SKILL.md',
+    'https://skills.example/invoice/README.md',
+    'https://github.com/fernway/skills/blob/main/%2e%2e/SKILL.md',
+    'https://github.com/fernway/skills/tree/main/a%2Fb',
+    'https://skills.example/%E0%A4%A/SKILL.md',
+  ])
+    assert.throws(() => skillFileUrl(link), /link|path/, link);
 });
 
 test(
@@ -1931,6 +1952,44 @@ test(
       'Open Fernway Hosting, then Billing.',
     );
     assert.equal((await added.list())[0]?.inUse, true);
+
+    await pool.query(
+      `CREATE TABLE turns(id uuid, owner_id text, thread_id uuid, source text, channel text);
+       CREATE TABLE messages(owner_id text, thread_id uuid, turn_id uuid, role text, text text, hidden_at timestamptz, created_at timestamptz DEFAULT now())`,
+    );
+    const thread = randomUUID();
+    const chatTurn = async (channel: string) => {
+      const turnId = randomUUID();
+      await pool.query("INSERT INTO turns VALUES($1,'skill-owner',$2,'user',$3)", [
+        turnId,
+        thread,
+        channel,
+      ]);
+      await pool.query(
+        "INSERT INTO messages(owner_id,thread_id,turn_id,role,text) VALUES('skill-owner',$1,$2,'user',$3)",
+        [thread, turnId, text('Telegram flow')],
+      );
+      return { threadId: thread, turnId };
+    };
+    const drafts = async () =>
+      Number((await pool.query('SELECT count(*) FROM added_skill_drafts')).rows[0].count);
+    const unlocked = <T>(operation: (client: pg.Pool) => Promise<T>) => operation(pool);
+    await assert.rejects(
+      added.draft({ text: text('Telegram flow') }, await chatTurn('telegram'), unlocked),
+      /only in the Nod app/,
+    );
+    await assert.rejects(
+      added.draft({ text: text('Telegram flow') }, await chatTurn('web'), async () => {
+        throw new Error('The turn was stopped.');
+      }),
+      /stopped/,
+    );
+    assert.equal(await drafts(), 0);
+    assert.equal(
+      (await added.draft({ text: text('Telegram flow') }, await chatTurn('web'), unlocked)).source,
+      'Pasted in chat',
+    );
+    assert.equal(await drafts(), 1);
 
     const other = await createAddedSkills(pool, {
       ownerId: 'other-owner',

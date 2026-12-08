@@ -1779,7 +1779,7 @@ test(
           ])
         ).rows[0];
         const proposals = [];
-        for (const draft of ['first', 'second', 'expired']) {
+        for (const draft of ['first', 'second', 'expired', 'skill']) {
           const turnId = randomUUID();
           const messageId = randomUUID();
           const approvalId = randomUUID();
@@ -1795,7 +1795,7 @@ test(
                RETURNING id,owner_id,thread_id,turn_id
              )
              INSERT INTO approvals(id,owner_id,thread_id,turn_id,action,args,source_message_id,confirmation_message_id)
-             SELECT $7,owner_id,thread_id,turn_id,'NOD_notification_preferences_update',$8,$9,id FROM confirmation`,
+             SELECT $7,owner_id,thread_id,turn_id,$10,$8,$9,id FROM confirmation`,
             [
               turnId,
               `Review the ${draft} change`,
@@ -1806,13 +1806,14 @@ test(
               approvalId,
               { notificationRule: draft },
               request.message_id,
+              draft === 'skill' ? 'NOD_skill_add' : 'NOD_notification_preferences_update',
             ],
           );
           proposals.push({ approvalId, messageId, question });
         }
         await application.channels!.drain();
 
-        const [first, second, expired] = proposals;
+        const [first, second, expired, skill] = proposals;
         const firstProviderId = approvalMessages.get(first.question);
         const secondProviderId = approvalMessages.get(second.question);
         assert.ok(firstProviderId);
@@ -1879,6 +1880,12 @@ test(
             )
           ).rows,
           [{ status: 'pending', resumed: false }],
+        );
+        await tap(approvalMessages.get(skill.question)!, true);
+        assert.equal(
+          (await pool.query('SELECT status FROM approvals WHERE id=$1', [skill.approvalId])).rows[0]
+            .status,
+          'pending',
         );
       });
       const disabled = await application.app.inject({

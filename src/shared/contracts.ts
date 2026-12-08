@@ -74,6 +74,7 @@ export interface MessageApproval {
   fields?: Array<{ label: string; value: string }>;
   body?: string;
   bodyCut?: true;
+  skillDraft?: string;
   cardQuestion?: string;
 }
 export interface SubmitMessageResponse {
