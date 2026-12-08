@@ -9479,7 +9479,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           locale: 'en-GB', timeZone: 'Europe/Lisbon', hourCycle: 'h23', speechReply: 'auto', speechVoice: null },
         '/api/models': { connections: [], selection: null },
         '/api/speech': { transcription: false, synthesis: false, voices: [], speechVoice: null, speechReply: 'auto' },
-        '/api/memory': { saving: true, sensitive: false, notes: [], skills: [], archive: [], skillArchive: [] },
+        '/api/memory': { saving: true, sensitive: false, notes: [], skills: [], archive: [], skillArchive: [], addedSkills: [] },
         '/api/apps': [], '/api/apps/catalog': [], '/api/schedules': [],
       };
       globalThis.fetch = async (path, options = {}) => {
@@ -9840,7 +9840,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         if (path === '/api/speech') return Response.json({ transcription: false, synthesis: false,
           voices: [], speechVoice: null, speechReply: 'auto' });
         if (path === '/api/memory') return Response.json({ saving: false, sensitive: false,
-          notes: [], skills: [], archive: [], skillArchive: [] });
+          notes: [], skills: [], archive: [], skillArchive: [], addedSkills: [] });
         throw new Error('Unexpected request: ' + path);
       };
       const { createElement, act } = await import('react');
@@ -9975,7 +9975,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         locale: 'en-GB', timeZone: 'Europe/Lisbon', hourCycle: 'h23', speechReply: 'auto', speechVoice: null };
       let memory = { saving: true, sensitive: false, notes: [{ path: 'preferences/synthetic-note',
         area: 'preferences', text: 'Synthetic original note', status: 'stated', updated: '2026-10-30',
-        edited: null, expires: null, learnedFrom: null, sources: [] }], skills: [], archive: [], skillArchive: [] };
+        edited: null, expires: null, learnedFrom: null, sources: [] }], skills: [], archive: [], skillArchive: [], addedSkills: [] };
       const writes = [];
       let holdPreferences = false, releasePreferences, failMemory = false, failPreferences = false;
       globalThis.fetch = async (path, options = {}) => {

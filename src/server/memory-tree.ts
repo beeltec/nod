@@ -434,7 +434,7 @@ export function view(
   tree: Tree,
   source: (id: string) => MemorySource,
   task: (turn: string | undefined) => string | null = () => null,
-): MemoryView {
+): Omit<MemoryView, 'addedSkills'> {
   const sources = (entry: Entry) =>
     entry.sources.map((id) => {
       const found = source(id);

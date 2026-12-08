@@ -211,6 +211,7 @@ import { createScheduleIdeas } from './schedule-ideas.ts';
 import { createMemoryService, importMemoryFile } from './memory.ts';
 import { createMemoryRecall } from './memory-recall.ts';
 import { createLearnedSkills } from './learned-skills.ts';
+import { createAddedSkills } from './added-skills.ts';
 import { automaticSpeechVoice, createSpeech } from './speech.ts';
 import {
   activeThread,
@@ -1073,12 +1074,19 @@ async function initializeApplication(
     analytics: captureAnalytics,
   });
   const builtInSkillNames = [...skillLibrary.catalog.map((skill) => skill.name), ...coreSkills];
+  const addedSkills = await createAddedSkills(pool, {
+    ownerId,
+    builtIn: builtInSkillNames,
+    learnedNames: async () => (await memory.load()).skills.map((skill) => skill.name),
+    analytics: captureAnalytics,
+  });
   const learnedSkills = createLearnedSkills({
     memory,
     curator,
     builtIn: builtInSkillNames,
     redact: createErrorRedactor(secrets),
     analytics: captureAnalytics,
+    added: addedSkills,
   });
   const procedureCurator = createProcedureCurator({
     pool,
@@ -1115,6 +1123,7 @@ async function initializeApplication(
     },
     memory,
     learnedSkills,
+    addedSkills,
     models: adapters.models,
     localFilesAvailable: Boolean(adapters.trash),
     consumers,

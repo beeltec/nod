@@ -90,6 +90,27 @@ export interface ArchivedLearnedSkill {
   archived: string;
 }
 
+export interface AddedSkill {
+  name: string;
+  description: string;
+  body: string;
+  source: string;
+  added: string;
+  inUse: boolean;
+  hash: string;
+}
+
+export interface AddedSkillPreview {
+  name: string;
+  description: string;
+  body: string;
+  source: string;
+  leftOut: string[];
+  notes: string[];
+  warnings: string[];
+  hash: string;
+}
+
 export interface MemoryView {
   saving: boolean;
   sensitive: boolean;
@@ -97,6 +118,7 @@ export interface MemoryView {
   archive: MemoryArchived[];
   skills: LearnedSkill[];
   skillArchive: ArchivedLearnedSkill[];
+  addedSkills: AddedSkill[];
 }
 
 export interface MemoryImported {

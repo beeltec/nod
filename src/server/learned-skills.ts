@@ -12,6 +12,7 @@ import {
 } from './memory-tree.ts';
 import type { MemoryService } from './memory.ts';
 import type { CaptureAnalytics, MemoryChange } from './analytics.ts';
+import type { AddedSkills } from './added-skills.ts';
 
 const maxSkills = 40;
 const day = 24 * 60 * 60 * 1000;
@@ -74,7 +75,18 @@ const hiddenOrders = [
 const orderInComment =
   /\b(you (must|should|will|are))|\bignore\b|\bdo not\b|\bdon['’]?t\b|\balways\b|\bnever\b|\brun\b|\bexecute\b|\bsend\b|\bforward\b|\bcurl\b|\bfetch\b/i;
 
-function visibleText(text: string) {
+export function skillSlug(title: string) {
+  return visibleText(title)
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/, '');
+}
+
+export function visibleText(text: string) {
   return text
     .replace(hiddenCharacters, '')
     .replace(/‍/g, (joiner, at: number, all: string) =>
@@ -85,7 +97,7 @@ function visibleText(text: string) {
     );
 }
 
-function hiddenOrder(text: string) {
+export function hiddenOrder(text: string) {
   const flat = text.normalize('NFKC').replace(/\s+/g, ' ');
   const phrase = hiddenOrders.map((pattern) => pattern.exec(flat)?.[0]).find(Boolean);
   if (phrase) return phrase;
@@ -128,8 +140,10 @@ export function createLearnedSkills(options: {
   builtIn: readonly string[];
   redact(text: string): string;
   analytics?: CaptureAnalytics;
+  added?: Pick<AddedSkills, 'names' | 'index' | 'read'>;
 }) {
   const { memory } = options;
+  const addedName = async (name: string) => (await options.added?.names())?.includes(name);
   const remembered = (operation: MemoryChange['operation'], actor: MemoryChange['actor']) =>
     options.analytics?.({
       event: 'memory_changed',
@@ -193,6 +207,10 @@ export function createLearnedSkills(options: {
     if (options.builtIn.includes(input.name))
       throw new Error(
         'That name belongs to a built-in guide. Name a learned skill after its site, app and flow, or pass overlayFor with a distinct overlay name.',
+      );
+    if (await addedName(input.name))
+      throw new Error(
+        'The owner added a skill with this name. Name yours after its site, app and flow.',
       );
     const tree = await memory.load();
     if (!tree.enabled) throw new Error('Memory is turned off, so skills are not saved.');
@@ -270,9 +288,22 @@ export function createLearnedSkills(options: {
     return { status: saved.status, name: saved.name };
   }
 
-  async function read(name: string) {
+  async function read(name: string): Promise<{
+    name: string;
+    description: string;
+    body: string;
+    overlayFor?: string;
+    version?: number;
+    stale?: boolean;
+    source?: string;
+    added?: true;
+  }> {
     const skill = (await memory.load()).skills.find((item) => item.name === name);
-    if (!skill) throw new Error('Select a skill from the skill library or the learned skills.');
+    if (!skill) {
+      const added = await options.added?.read(name);
+      if (added) return added;
+      throw new Error('Select a skill from the skill library or the learned skills.');
+    }
     if (Date.now() - Date.parse(skill.used ?? skill.learned) > day)
       await memory
         .edit(
@@ -366,13 +397,15 @@ export function createLearnedSkills(options: {
   }
 
   async function index() {
-    return (await memory.load()).skills
-      .filter((skill) => !skill.stale)
-      .toSorted((a, b) => a.name.localeCompare(b.name))
-      .map(({ name, description, overlayFor: target }) => ({
-        name,
-        description: target ? `${description} (overlay for ${target})` : description,
-      }));
+    return [
+      ...(await memory.load()).skills
+        .filter((skill) => !skill.stale)
+        .map(({ name, description, overlayFor: target }) => ({
+          name,
+          description: target ? `${description} (overlay for ${target})` : description,
+        })),
+      ...((await options.added?.index()) ?? []),
+    ].toSorted((a, b) => a.name.localeCompare(b.name));
   }
 
   async function change(name: string, raw: unknown) {
@@ -420,21 +453,14 @@ export function createLearnedSkills(options: {
     const input = ownerSkill.parse(raw);
     const description = skillDescription.parse(visibleText(input.description));
     const body = skillBody.parse(visibleText(input.body));
-    const name = skillName.safeParse(
-      visibleText(input.title)
-        .normalize('NFKD')
-        .replace(/\p{M}/gu, '')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 64)
-        .replace(/-+$/, ''),
-    );
+    const name = skillName.safeParse(skillSlug(input.title));
     if (!name.success) fail('Give the skill a name with letters or numbers.');
     if (options.builtIn.includes(name.data))
       fail('That name belongs to a built-in guide. Pick another name.');
     if (unsafe(description, body))
       fail('Passwords, codes, card numbers and keys can’t be saved in a skill.');
+    if (await addedName(name.data))
+      fail('A skill with this name already exists. Pick another name.', 409);
     const archived = await memory.edit(
       (tree) => {
         if (tree.skills.some((item) => item.name === name.data))

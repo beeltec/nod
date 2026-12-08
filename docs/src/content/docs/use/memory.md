@@ -38,6 +38,8 @@ Before a skill is saved, the memory model replaces names, addresses, contact det
 
 To add your own skill, open **Skills** and select **New skill**. Give it a name, a line that says when to use it, and the steps, up to 6,000 characters. Nod lists it with its own skills and reads it before a matching task. Nod can't change a skill you wrote. A skill can't hold card numbers, keys or links with a login, or take the name of a built-in guide or another skill.
 
+To use a skill written for another agent, such as a `SKILL.md`, open **Skills**, select **Import** and paste its text. Nod shows the skill as it will keep it before anything is saved. It keeps the words as written. It leaves out commands meant to run, such as `bash` blocks and settings like `allowed-tools`, and lists what it left out. It notes tools Nod doesn't have and files that weren't added, and warns when the text reads like a hidden instruction. Select **Add skill** to keep it. Nod reads an added skill before a matching task, like its own skills, and it can't act on one without your OK. Nod can't change an added skill. If its text changes outside Nod, Nod stops using it and marks it **Needs your OK** until you open it and select **Use this skill**. You can keep up to 40 added skills, next to Nod's 40.
+
 Nod keeps up to 40 skills. When it needs room, the skill it used least recently moves to **Let go**. Skills you wrote or edited never move. Open a skill under **Let go** and select **Bring back** to use it again, or **Forget** to delete it. When memory reaches its size limit, the oldest entries in **Let go** drop off first. If memory is that full, a skill moved out to make room can drop off at once.
 
 ## How a memory grows
@@ -102,6 +104,7 @@ Note and skill edits appear in the Settings save review. Save or discard them be
 | Restore an older note or skill | Open it under **Let go**, then **Bring back**         |
 | Add something yourself         | Select **Add note**                                   |
 | Add your own skill             | Under **Skills**, select **New skill**                |
+| Add a skill from another agent | Under **Skills**, select **Import** and paste it      |
 | Bring notes from ChatGPT       | Select **Import**                                     |
 | Download everything            | Select **Export** for a Markdown file                 |
 | Stop saving new notes          | Turn off **Save new notes**                           |
