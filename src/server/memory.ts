@@ -176,6 +176,7 @@ export function createMemoryService(options: {
           tree.entries = [];
           tree.archive = [];
           tree.skills = [];
+          tree.skillArchive = [];
         }
         tree.reflected = mark;
         tree.retries = 0;

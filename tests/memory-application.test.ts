@@ -15,6 +15,7 @@ import { repair } from '../src/server/memory-lint.ts';
 import { applyOps } from '../src/server/memory-ops.ts';
 import {
   emptyTree,
+  fits,
   parse,
   render,
   unsafe,
@@ -606,6 +607,17 @@ test(
         headers,
       });
       assert.equal(forgotten.statusCode, 200);
+      assert.deepEqual((await view()).skillArchive, []);
+      for (const action of ['restore', 'forget']) {
+        const missing = await application.app.inject({
+          method: 'POST',
+          url: `/api/memory/skill-archive/${action}`,
+          headers,
+          payload: { name: 'synthetic-portal-statement', archived: '2026-01-01T00:00:00.000Z' },
+        });
+        assert.equal(missing.statusCode, 404, action);
+        assert.match(missing.body, /no longer in the archive/, action);
+      }
 
       for (const kind of ['skill', 'remember'] as const) {
         await t.test(`Stop cancels ${kind} preparation and refuses a late save`, async () => {
@@ -798,8 +810,30 @@ test('a full memory file sheds the oldest archive entries before refusing a save
     archived: when,
     reason: 'expired' as const,
   }));
+  crowded.skillArchive = [
+    {
+      name: 'old-flow',
+      description: 'Use when testing synthetic flows.',
+      body: 'Open the fixture.',
+      learned: '2025-12-01T00:00:00.000Z',
+      updated: '2025-12-01T00:00:00.000Z',
+      archived: '2025-12-31T00:00:00.000Z',
+    },
+    {
+      name: 'new-flow',
+      description: 'Use when testing synthetic flows.',
+      body: 'Open the fixture.',
+      learned: '2026-05-01T00:00:00.000Z',
+      updated: '2026-05-01T00:00:00.000Z',
+      archived: '2026-06-01T00:00:00.000Z',
+    },
+  ];
   const kept = parse(render(crowded));
   assert.equal(kept.entries.length, 320);
+  assert.deepEqual(
+    kept.skillArchive.map((skill) => skill.name),
+    ['new-flow'],
+  );
   assert.ok(kept.archive.length > 0 && kept.archive.length < 60);
   assert.deepEqual(
     kept.archive.map((item) => item.slug),
@@ -1673,6 +1707,150 @@ test('an owner creates a skill that Nod lists and cannot overwrite', async () =>
   assert.deepEqual(events, [
     { event: 'memory_changed', properties: { kind: 'skill', operation: 'create', actor: 'owner' } },
   ]);
+});
+
+test('a full skill list archives the least used skill Nod wrote and the owner can bring it back', async () => {
+  const store = memoryObjectStore();
+  let written: { skillArchive?: Array<{ name: string; history?: unknown }> } = {};
+  const write = store.write;
+  store.write = (key, bytes, options) => {
+    written = JSON.parse(new TextDecoder().decode(bytes));
+    return write(key, bytes, options);
+  };
+  const memory = createMemoryService({
+    pool: {
+      query: async () => ({ rows: [{ now: new Date().toISOString() }] }),
+    } as unknown as pg.Pool,
+    ownerId: 'skill-owner',
+    store,
+  });
+  const curator: MemoryCurator = {
+    id: 'fixture',
+    configured: true,
+    curate: async (request) => {
+      const draft = (request.input as { draft: { description: string; body: string } }).draft;
+      return { skill: { description: draft.description, body: draft.body } };
+    },
+  };
+  const events: Array<{ properties: { operation: string; actor: string } }> = [];
+  const skills = createLearnedSkills({
+    memory,
+    curator,
+    builtIn: [],
+    redact: (text) => text,
+    analytics: (event) => events.push(event as (typeof events)[number]),
+  });
+  const description = 'Use when downloading a synthetic portal report.';
+  const learn = (name: string, body = `Open the ${name} page.`) =>
+    skills.learn({ action: 'save', name, description, body }, randomUUID());
+  const names = async () => (await memory.load()).skills.map((skill) => skill.name).toSorted();
+  const archived = async () =>
+    (await memory.load()).skillArchive.map(({ name, archived }) => ({ name, archived }));
+  const flow = (index: number) => `flow-${String(index).padStart(2, '0')}`;
+
+  await skills.create({ title: 'Owner flow', description, body: 'Open the owner page.' });
+  await learn(flow(0));
+  await learn(flow(0), 'Open the flow-00 page again.');
+  for (let index = 1; index < 39; index++) await learn(flow(index));
+  assert.equal((await memory.load()).skills.length, 40);
+  assert.deepEqual(await archived(), []);
+
+  await learn(flow(39));
+  assert.equal((await memory.load()).skills.length, 40);
+  const [first] = await archived();
+  assert.equal(first.name, flow(0));
+  assert.deepEqual(
+    written.skillArchive?.map(({ name, history }) => ({ name, history })),
+    [{ name: flow(0), history: undefined }],
+  );
+  assert.equal((await memory.load()).skillArchive[0]?.body, 'Open the flow-00 page again.');
+  assert.ok(!(await skills.index()).some((skill) => skill.name === flow(0)));
+  assert.ok((await names()).includes('owner-flow'));
+  assert.equal(events.filter((event) => event.properties.operation === 'archive').length, 1);
+  assert.ok(
+    events.some(
+      (event) =>
+        event.properties.operation === 'archive' && event.properties.actor === 'background',
+    ),
+  );
+
+  assert.equal(await skills.bringBack({ name: flow(0), archived: first.archived }), flow(0));
+  assert.ok((await names()).includes(flow(0)));
+  assert.deepEqual(
+    (await archived()).map((item) => item.name),
+    [flow(1)],
+  );
+  await learn(flow(40));
+  assert.ok((await names()).includes(flow(0)));
+  assert.deepEqual(
+    (await archived()).map((item) => item.name),
+    [flow(1), flow(2)],
+  );
+
+  await learn(flow(1));
+  const old = (await archived()).find((item) => item.name === flow(1))!;
+  await assert.rejects(skills.bringBack({ name: flow(1), archived: old.archived }), /in use/);
+  await skills.forgetArchived({ name: flow(1), archived: old.archived });
+  await assert.rejects(
+    skills.forgetArchived({ name: flow(1), archived: old.archived }),
+    /no longer in the archive/,
+  );
+  assert.ok((await archived()).length > 0);
+  await memory.control({ clear: true });
+  assert.deepEqual(await archived(), []);
+});
+
+test('a full memory file still saves a new skill by letting go of an idle one', async () => {
+  const memory = createMemoryService({
+    pool: {
+      query: async () => ({ rows: [{ now: new Date().toISOString() }] }),
+    } as unknown as pg.Pool,
+    ownerId: 'skill-owner',
+    store: memoryObjectStore(),
+  });
+  const curator: MemoryCurator = {
+    id: 'fixture',
+    configured: true,
+    curate: async (request) => {
+      const draft = (request.input as { draft: { description: string; body: string } }).draft;
+      return { skill: { description: draft.description, body: draft.body } };
+    },
+  };
+  const events: Array<{ properties: { operation: string } }> = [];
+  const skills = createLearnedSkills({
+    memory,
+    curator,
+    builtIn: [],
+    redact: (text) => text,
+    analytics: (event) => events.push(event as (typeof events)[number]),
+  });
+  const learn = (name: string) =>
+    skills.learn(
+      {
+        action: 'save',
+        name,
+        description: 'Use when testing synthetic flows.',
+        body: `Open the ${name} page. `.padEnd(5900, 'x'),
+      },
+      randomUUID(),
+    );
+  await learn('flow-a');
+  await learn('flow-b');
+  await memory.edit(
+    (tree) => {
+      for (let index = 0; fits(tree, { preserveArchive: true }); index++)
+        tree.entries.push(entry({ slug: `fill-${index}`, text: `${index} `.padEnd(600, 'x') }));
+      tree.entries.pop();
+    },
+    { allowDisabled: true },
+  );
+
+  await learn('flow-c');
+  const tree = await memory.load();
+  assert.deepEqual(tree.skills.map((skill) => skill.name).toSorted(), ['flow-b', 'flow-c']);
+  assert.ok(tree.entries.length > 300);
+  assert.deepEqual(tree.skillArchive, []);
+  assert.equal(events.filter((event) => event.properties.operation === 'archive').length, 1);
 });
 
 test('learned skill overlays, version history rollback, and staleness demotion work cleanly', async () => {

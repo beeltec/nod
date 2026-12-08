@@ -22,6 +22,7 @@ import {
   noteChars,
   skillChars,
   skillDescriptionChars,
+  type ArchivedLearnedSkill,
   type LearnedSkill,
   type MemoryArchived,
   type MemoryArea,
@@ -62,7 +63,8 @@ import { cn } from '../lib/utils';
 import { isPrimaryModifier } from '../lib/navigation';
 
 type Stage = MemoryStatus | 'archive' | 'skills';
-type Selection = { note: string } | { archived: string } | { skill: string } | null;
+type Selection =
+  { note: string } | { archived: string } | { skill: string } | { archivedSkill: string } | null;
 
 export type MemoryNavigationState = {
   stage: Stage | null;
@@ -82,7 +84,7 @@ const stages: Array<{ id: Stage; label: string; hint: string }> = [
   {
     id: 'archive',
     label: 'Let go',
-    hint: 'Replaced, expired or not mentioned for 60 days. You can bring it back.',
+    hint: 'Notes replaced, expired or not mentioned for 60 days, and skills moved out when 40 were full. You can bring them back.',
   },
   {
     id: 'skills',
@@ -111,6 +113,7 @@ const channels: Record<string, string> = {
 };
 
 const archivedKey = (item: MemoryArchived) => `${item.path}@${item.archived}`;
+const archivedSkillKey = (item: ArchivedLearnedSkill) => `${item.name}@${item.archived}`;
 const noteCount = (count: number) => (count === 1 ? '1 note' : `${formatNumber(count)} notes`);
 const skillTitle = (name: string) =>
   `${name[0]!.toUpperCase()}${name.slice(1).replaceAll('-', ' ')}`;
@@ -608,13 +611,14 @@ function ArchivedDetail({
   onOpenSource,
   detailsOpen,
 }: {
-  item: MemoryArchived;
+  item: MemoryArchived | ArchivedLearnedSkill;
   onRestore(): Promise<void>;
   onForget(): Promise<void>;
   onBack?: () => void;
   onOpenSource(messageId: string): void;
   detailsOpen?: boolean;
 }) {
+  const noun = 'name' in item ? 'skill' : 'note';
   const [busy, setBusy] = useState(false);
   const [forgetting, setForgetting] = useState(false);
   const [error, setError] = useState('');
@@ -642,11 +646,11 @@ function ArchivedDetail({
           Let go
         </p>
         <ActionMenu
-          label="Archived note options"
+          label={`Archived ${noun} options`}
           disabled={busy || forgetting}
           contentClassName="memory-note-menu"
           trigger={
-            <Button variant="ghost" size="icon" title="Archived note options">
+            <Button variant="ghost" size="icon" title={`Archived ${noun} options`}>
               <Ellipsis size={18} aria-hidden="true" />
             </Button>
           }
@@ -660,7 +664,7 @@ function ArchivedDetail({
                 }}
               >
                 <Undo2 size={16} aria-hidden="true" />
-                Restore note
+                Restore {noun}
               </ActionMenuItem>
               <ActionMenuItem
                 destructive
@@ -670,18 +674,28 @@ function ArchivedDetail({
                 }}
               >
                 <Trash2 size={16} aria-hidden="true" />
-                Forget note…
+                Forget {noun}…
               </ActionMenuItem>
             </>
           )}
         </ActionMenu>
       </div>
-      <h4 className="memory-text is-archived">{item.text}</h4>
-      <p className="memory-meta">{reasons[item.reason]}</p>
+      {'name' in item ? (
+        <>
+          <h4 className="memory-text is-archived">{skillTitle(item.name)}</h4>
+          <p className="memory-meta">Moved here when Nod had 40 skills. {item.description}</p>
+          <pre className="memory-skill-body">{item.body}</pre>
+        </>
+      ) : (
+        <>
+          <h4 className="memory-text is-archived">{item.text}</h4>
+          <p className="memory-meta">{reasons[item.reason]}</p>
+        </>
+      )}
       {error && <Notice>{error}</Notice>}
       {forgetting ? (
         <div className="memory-confirm">
-          <p>Forget this archived note?</p>
+          <p>Forget this archived {noun}?</p>
           <div className="memory-actions">
             <Button
               variant="destructive"
@@ -689,10 +703,10 @@ function ArchivedDetail({
               disabled={busy}
               onClick={() => void run(onForget)}
             >
-              Forget note
+              Forget {noun}
             </Button>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => setForgetting(false)}>
-              Keep note
+              Keep {noun}
             </Button>
           </div>
         </div>
@@ -704,12 +718,14 @@ function ArchivedDetail({
           </Button>
         </div>
       )}
-      <MemoryDetails
-        updated={item.archived}
-        sources={item.sources}
-        onOpenSource={onOpenSource}
-        initiallyOpen={detailsOpen}
-      />
+      {'sources' in item && (
+        <MemoryDetails
+          updated={item.archived}
+          sources={item.sources}
+          onOpenSource={onOpenSource}
+          initiallyOpen={detailsOpen}
+        />
+      )}
     </article>
   );
 }
@@ -1384,7 +1400,7 @@ export function Memory({
     tentative: 0,
     observed: 0,
     stated: 0,
-    archive: view?.archive.length ?? 0,
+    archive: (view?.archive.length ?? 0) + (view?.skillArchive.length ?? 0),
     skills: view?.skills.length ?? 0,
   } satisfies Record<Stage, number>;
   for (const note of view?.notes ?? []) counts[note.status]++;
@@ -1395,6 +1411,12 @@ export function Memory({
   );
   const archive =
     stage === 'archive' ? (view?.archive ?? []).filter((item) => matches(item.text)) : [];
+  const skillArchive =
+    stage === 'archive'
+      ? (view?.skillArchive ?? []).filter((item) =>
+          matches(`${item.name} ${item.description} ${item.body}`),
+        )
+      : [];
   const skills =
     stage === 'skills'
       ? (view?.skills ?? []).filter((item) =>
@@ -1403,7 +1425,10 @@ export function Memory({
       : [];
   const visible: NonNullable<Selection>[] =
     stage === 'archive'
-      ? archive.map((item) => ({ archived: archivedKey(item) }))
+      ? [
+          ...archive.map((item) => ({ archived: archivedKey(item) })),
+          ...skillArchive.map((item) => ({ archivedSkill: archivedSkillKey(item) })),
+        ]
       : stage === 'skills'
         ? skills.map((item) => ({ skill: item.name }))
         : memoryAreas.flatMap((area) =>
@@ -1415,7 +1440,9 @@ export function Memory({
         ? 'note' in item && item.note === value.note
         : 'archived' in value
           ? 'archived' in item && item.archived === value.archived
-          : 'skill' in item && item.skill === value.skill,
+          : 'archivedSkill' in value
+            ? 'archivedSkill' in item && item.archivedSkill === value.archivedSkill
+            : 'skill' in item && item.skill === value.skill,
     );
   const selection =
     chosen === undefined || (!locked && chosen && !listed(chosen))
@@ -1435,7 +1462,11 @@ export function Memory({
     selection && 'skill' in selection
       ? view?.skills.find((item) => item.name === selection.skill)
       : undefined;
-  const pageMode = compact && Boolean(note || archived || skill);
+  const archivedSkill =
+    selection && 'archivedSkill' in selection
+      ? view?.skillArchive.find((item) => archivedSkillKey(item) === selection.archivedSkill)
+      : undefined;
+  const pageMode = compact && Boolean(note || archived || skill || archivedSkill);
   const back = compact ? () => setChosen(null) : undefined;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
@@ -1490,21 +1521,37 @@ export function Memory({
         </p>
       )
     ) : stage === 'archive' ? (
-      archive.length ? (
-        archive.map((item) => (
-          <button
-            key={archivedKey(item)}
-            type="button"
-            className="memory-row"
-            disabled={locked}
-            aria-current={!compact && archived === item ? 'true' : undefined}
-            onClick={() => setChosen({ archived: archivedKey(item) })}
-          >
-            <MemoryMark stage="archive" />
-            <span className="memory-row-text is-muted">{item.text}</span>
-            <span className="memory-row-meta">{reasons[item.reason]}</span>
-          </button>
-        ))
+      archive.length || skillArchive.length ? (
+        [
+          ...archive.map((item) => (
+            <button
+              key={archivedKey(item)}
+              type="button"
+              className="memory-row"
+              disabled={locked}
+              aria-current={!compact && archived === item ? 'true' : undefined}
+              onClick={() => setChosen({ archived: archivedKey(item) })}
+            >
+              <MemoryMark stage="archive" />
+              <span className="memory-row-text is-muted">{item.text}</span>
+              <span className="memory-row-meta">{reasons[item.reason]}</span>
+            </button>
+          )),
+          ...skillArchive.map((item) => (
+            <button
+              key={archivedSkillKey(item)}
+              type="button"
+              className="memory-row"
+              disabled={locked}
+              aria-current={!compact && archivedSkill === item ? 'true' : undefined}
+              onClick={() => setChosen({ archivedSkill: archivedSkillKey(item) })}
+            >
+              <MemoryMark stage="archive" />
+              <span className="memory-row-text is-muted">{skillTitle(item.name)}</span>
+              <span className="memory-row-meta">Skill</span>
+            </button>
+          )),
+        ]
       ) : (
         <p className="memory-empty">Nothing here.</p>
       )
@@ -1609,6 +1656,30 @@ export function Memory({
       }}
       onForget={async () => {
         await send(`/api/memory/skills/${skill.name}`, 'DELETE');
+        setChosen(undefined);
+        focusList();
+      }}
+    />
+  ) : archivedSkill ? (
+    <ArchivedDetail
+      key={archivedSkillKey(archivedSkill)}
+      item={archivedSkill}
+      onOpenSource={openSource}
+      onBack={back}
+      onRestore={async () => {
+        const next = await send('/api/memory/skill-archive/restore', 'POST', {
+          name: archivedSkill.name,
+          archived: archivedSkill.archived,
+        });
+        setStage('skills');
+        setChosen(next.path ? { skill: next.path } : undefined);
+        focusList();
+      }}
+      onForget={async () => {
+        await send('/api/memory/skill-archive/forget', 'POST', {
+          name: archivedSkill.name,
+          archived: archivedSkill.archived,
+        });
         setChosen(undefined);
         focusList();
       }}

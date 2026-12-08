@@ -404,6 +404,12 @@ export function createPersonalService(dependencies: PersonalDependencies) {
       return changed(learnedSkills?.restore(skillName(request.params), version));
     });
     app.post('/api/memory/skills', (request) => changed(learnedSkills?.create(request.body)));
+    app.post('/api/memory/skill-archive/restore', (request) =>
+      changed(learnedSkills?.bringBack(request.body)),
+    );
+    app.post('/api/memory/skill-archive/forget', (request) =>
+      changed(learnedSkills?.forgetArchived(request.body)),
+    );
     app.patch('/api/memory/skills/:name', (request) =>
       changed(learnedSkills?.change(skillName(request.params), request.body)),
     );

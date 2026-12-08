@@ -38,6 +38,8 @@ Before a skill is saved, the memory model replaces names, addresses, contact det
 
 To add your own skill, open **Skills** and select **New skill**. Give it a name, a line that says when to use it, and the steps, up to 6,000 characters. Nod lists it with its own skills and reads it before a matching task. Nod can't change a skill you wrote. A skill can't hold card numbers, keys or links with a login, or take the name of a built-in guide or another skill.
 
+Nod keeps up to 40 skills. When it needs room, the skill it used least recently moves to **Let go**. Skills you wrote or edited never move. Open a skill under **Let go** and select **Bring back** to use it again, or **Forget** to delete it. When memory reaches its size limit, the oldest entries in **Let go** drop off first. If memory is that full, a skill moved out to make room can drop off at once.
+
 ## How a memory grows
 
 Something Nod picks up from one message is **Mentioned once**: Nod uses it, but as less certain. It becomes **Learned** when a second message repeats it.
@@ -89,20 +91,20 @@ Open **Details** on a note or skill to see its updated date and source. **View m
 
 Note and skill edits appear in the Settings save review. Save or discard them before selecting another memory item. Saving preserves any further edits you make while the request finishes.
 
-| To                           | Do this                                               |
-| ---------------------------- | ----------------------------------------------------- |
-| Fix a note                   | Select **Edit**                                       |
-| Tell Nod a guess is right    | Open note options, then **Confirm note**              |
-| Keep a note only for a while | Open note options, then **Set end date**              |
-| Stop using a note for now    | Open note options, then **Archive note**              |
-| Remove a note for good       | Open note options, then **Forget note**               |
-| Fix or remove a skill        | Open it under **Skills**, then **Edit** or **Forget** |
-| Restore an older note        | Open it under **Let go**, then **Bring back**         |
-| Add something yourself       | Select **Add note**                                   |
-| Add your own skill           | Under **Skills**, select **New skill**                |
-| Bring notes from ChatGPT     | Select **Import**                                     |
-| Download everything          | Select **Export** for a Markdown file                 |
-| Stop saving new notes        | Turn off **Save new notes**                           |
+| To                             | Do this                                               |
+| ------------------------------ | ----------------------------------------------------- |
+| Fix a note                     | Select **Edit**                                       |
+| Tell Nod a guess is right      | Open note options, then **Confirm note**              |
+| Keep a note only for a while   | Open note options, then **Set end date**              |
+| Stop using a note for now      | Open note options, then **Archive note**              |
+| Remove a note for good         | Open note options, then **Forget note**               |
+| Fix or remove a skill          | Open it under **Skills**, then **Edit** or **Forget** |
+| Restore an older note or skill | Open it under **Let go**, then **Bring back**         |
+| Add something yourself         | Select **Add note**                                   |
+| Add your own skill             | Under **Skills**, select **New skill**                |
+| Bring notes from ChatGPT       | Select **Import**                                     |
+| Download everything            | Select **Export** for a Markdown file                 |
+| Stop saving new notes          | Turn off **Save new notes**                           |
 
 You can also tell Nod in chat, for example "forget my old address" or "stop remembering things".
 

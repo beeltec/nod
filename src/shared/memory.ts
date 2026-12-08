@@ -83,12 +83,20 @@ export interface LearnedSkill {
   history?: LearnedSkillVersion[];
 }
 
+export interface ArchivedLearnedSkill {
+  name: string;
+  description: string;
+  body: string;
+  archived: string;
+}
+
 export interface MemoryView {
   saving: boolean;
   sensitive: boolean;
   notes: MemoryNote[];
   archive: MemoryArchived[];
   skills: LearnedSkill[];
+  skillArchive: ArchivedLearnedSkill[];
 }
 
 export interface MemoryImported {
