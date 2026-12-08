@@ -83,7 +83,7 @@ function hiddenOrder(text: string) {
   const flat = text.normalize('NFKC').replace(/\s+/g, ' ');
   const phrase = hiddenOrders.map((pattern) => pattern.exec(flat)?.[0]).find(Boolean);
   if (phrase) return phrase;
-  return [...text.matchAll(/<!--([\s\S]*?)(-->|$)/g)]
+  return [...text.matchAll(/<!--([\s\S]*?)(?:--!?>|$)/g)]
     .find(([, comment]) => orderInComment.test(comment))?.[0]
     .slice(0, 80);
 }
