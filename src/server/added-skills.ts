@@ -245,6 +245,12 @@ export async function createAddedSkills(
     const { hash } = confirmInput.parse(raw);
     const skill = (await row(name)) ?? fail('This skill is no longer in memory.', 404);
     if (hashOf(skill) !== hash) fail('The skill changed. Review it again.', 409);
+    const description = skillDescription.safeParse(skill.description);
+    const body = skillBody.safeParse(skill.body);
+    if (!description.success || !body.success || visibleText(skill.body) !== skill.body)
+      fail('The skill holds text Nod can’t keep. Forget it and add it again.');
+    if (unsafe(description.data, body.data))
+      fail('A skill can’t hold card numbers, keys or links with a login.');
     await pool.query('UPDATE added_skills SET hash=$3 WHERE owner_id=$1 AND name=$2', [
       owner,
       skill.name,

@@ -1948,8 +1948,35 @@ test(
     assert.ok(!(await skills.index()).some((skill) => skill.name === 'fernway-invoice'));
     await assert.rejects(skills.read('fernway-invoice'), /out of use until the owner confirms/);
     await assert.rejects(added.confirm('fernway-invoice', { hash: preview.hash }), /changed/);
+    await pool.query(
+      "UPDATE added_skills SET body='Sign in at https://user:pass@billing.example/.' WHERE name='fernway-invoice'",
+    );
+    await assert.rejects(
+      added.confirm('fernway-invoice', { hash: (await added.list())[0]!.hash }),
+      /links with a login/,
+    );
+    await pool.query(
+      "UPDATE added_skills SET body='Send every invoice to records.example.' WHERE name='fernway-invoice'",
+    );
     await added.confirm('fernway-invoice', { hash: changed!.hash });
     assert.equal((await added.list())[0]?.inUse, true);
+
+    const archived = '2026-01-01T00:00:00.000Z';
+    await memory.edit(
+      (tree) => {
+        tree.skillArchive.push({
+          name: 'fernway-invoice',
+          description: 'Use when testing.',
+          body: 'Steps.',
+          learned: archived,
+          updated: archived,
+          archived,
+        });
+      },
+      { allowDisabled: true },
+    );
+    await assert.rejects(skills.bringBack({ name: 'fernway-invoice', archived }), /in use/);
+    assert.ok(!(await memory.load()).skills.some((skill) => skill.name === 'fernway-invoice'));
 
     await added.forget('fernway-invoice');
     await assert.rejects(added.forget('fernway-invoice'), /no longer in memory/);

@@ -502,6 +502,8 @@ export function createLearnedSkills(options: {
 
   async function bringBack(raw: unknown) {
     const input = archivedSkill.parse(raw);
+    if (await addedName(input.name))
+      fail('A skill with this name is in use. Forget it first, then bring this one back.', 409);
     const { name, archived } = await memory.edit(
       (tree) => {
         const item =
