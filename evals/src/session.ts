@@ -327,6 +327,8 @@ export function createSession(options: {
       }
     }
     if (pending.kind === 'approval') {
+      if (pending.approval.action === 'NOD_skill_add' && pending.approval.args?.draftId)
+        await stack.request(`/api/memory/added-skills/drafts/${pending.approval.args.draftId}`);
       const reply = user.approvalReplies
         ? user.approvalReplies[approvalIndex++]
         : approves(pending.approval.action, pending.approval.args, pending.approval.shown)
