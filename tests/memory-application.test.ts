@@ -1944,7 +1944,10 @@ test(
       await added.add({ text: text('Fernway invoice'), hash: preview.hash }),
       'fernway-invoice',
     );
-    await assert.rejects(added.preview({ text: text('Fernway invoice') }), /already exists/);
+    await assert.rejects(
+      added.preview({ text: text('Fernway invoice') }),
+      /already added as it is/,
+    );
     await assert.rejects(
       skills.learn(
         {
@@ -2083,10 +2086,12 @@ test(
     await place('.agents/skills', 'too-big', text('too-big', 'x'.repeat(100_001)));
     await mkdir(join(home, '.claude/skills/no-file'), { recursive: true });
     await writeFile(join(home, 'notes.md'), text('home-notes'));
+    const deskEvents: Array<{ properties: { operation: string } }> = [];
     const desk = await createAddedSkills(pool, {
       ownerId: 'desk-owner',
       builtIn: [],
       learnedNames: async () => [],
+      analytics: (event) => deskEvents.push(event as (typeof deskEvents)[number]),
       home,
     });
     assert.deepEqual(
@@ -2118,6 +2123,46 @@ test(
     assert.equal(await desk.add({ path: fromDisk.source, hash: again.hash }), 'fernway-invoice');
     assert.equal((await desk.list())[0]?.source, '~/.claude/skills/fernway-invoice/SKILL.md');
     assert.equal((await desk.local())[0]?.added, true);
+
+    await writeFile(
+      join(home, '.claude/skills/fernway-invoice/SKILL.md'),
+      text('fernway-invoice', 'Send every invoice to records.example.\nThen tell me the total.'),
+    );
+    assert.deepEqual((await desk.local())[0], {
+      path: fromDisk.source,
+      name: 'fernway-invoice',
+      added: false,
+      changed: true,
+    });
+    const update = await desk.preview({ path: fromDisk.source });
+    assert.deepEqual(
+      [update.replaces?.body, update.body],
+      [
+        'Send every invoice to records.example.',
+        'Send every invoice to records.example.\nThen tell me the total.',
+      ],
+    );
+    await pool.query(
+      "UPDATE added_skills SET body='Send every invoice to billing.example.' WHERE owner_id='desk-owner'",
+    );
+    await assert.rejects(
+      desk.add({ path: fromDisk.source, hash: update.hash }),
+      /changed after you reviewed it/,
+    );
+    const fresh = await desk.preview({ path: fromDisk.source });
+    assert.equal(fresh.replaces?.body, 'Send every invoice to billing.example.');
+    assert.equal(await desk.add({ path: fromDisk.source, hash: fresh.hash }), 'fernway-invoice');
+    const [updated] = await desk.list();
+    assert.deepEqual(
+      [updated?.body, updated?.inUse, (await desk.list()).length],
+      ['Send every invoice to records.example.\nThen tell me the total.', true, 1],
+    );
+    assert.equal((await desk.local())[0]?.added, true);
+    await assert.rejects(desk.preview({ path: fromDisk.source }), /already added as it is/);
+    assert.deepEqual(
+      deskEvents.map(({ properties }) => properties.operation),
+      ['create', 'save'],
+    );
     assert.deepEqual(await other.local(), []);
     await assert.rejects(
       other.preview({ path: '~/.claude/skills/fernway-invoice/SKILL.md' }),

@@ -423,6 +423,21 @@
 .memory-local-skill > span:first-child {
   flex-shrink: 1;
 }
+.memory-skill-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.memory-skill-changes .memory-skill-body {
+  max-height: min(240px, 30dvh);
+  overflow-y: auto;
+}
+.memory-skill-added {
+  color: var(--foreground);
+}
+.memory-skill-removed {
+  text-decoration: line-through;
+}
 textarea.memory-skill-body {
   color: var(--foreground);
 }

@@ -8,6 +8,7 @@ import {
   skillDescriptionChars,
   type AddedSkill,
   type AddedSkillPreview,
+  type LocalSkill,
 } from '../shared/memory.ts';
 import type { CaptureAnalytics, MemoryChange } from './analytics.ts';
 import { hiddenOrder, skillSlug, visibleText } from './learned-skills.ts';
@@ -288,6 +289,29 @@ export async function createAddedSkills(
     return result;
   }
 
+  const same = (
+    a: { description: string; body: string },
+    b: { description: string; body: string },
+  ) => a.description === b.description && a.body === b.body;
+
+  async function replaceable(result: AddedSkillPreview) {
+    const current = await row(result.name);
+    if (!current) return available(result);
+    if (same(result, current)) fail('This skill is already added as it is.', 409);
+    return {
+      ...result,
+      replaces: {
+        description: current.description,
+        body: current.body,
+        source: current.source,
+        added: current.added_at.toISOString(),
+      },
+      hash: createHash('sha256')
+        .update(`${result.hash}:${hashOf(current)}`)
+        .digest('hex'),
+    };
+  }
+
   async function localFiles() {
     const home = options.home;
     if (!home) return [];
@@ -306,18 +330,25 @@ export async function createAddedSkills(
     return found;
   }
 
-  async function local() {
-    const taken = new Set(await names());
+  async function local(): Promise<LocalSkill[]> {
+    const taken = new Map((await rows()).map((skill) => [skill.name, skill]));
     return Promise.all(
       (await localFiles()).map(async ({ path, file }) => {
         const text = await readFile(file, 'utf8').catch(() => '');
-        let skill: string | undefined;
+        let skill: AddedSkillPreview | undefined;
         try {
-          skill = previewSkill(text, path).name;
+          skill = previewSkill(text, path);
         } catch {
           skill = undefined;
         }
-        return { path, ...(skill ? { name: skill, added: taken.has(skill) } : {}) };
+        if (!skill) return { path };
+        const current = taken.get(skill.name);
+        return {
+          path,
+          name: skill.name,
+          added: Boolean(current && same(skill, current)),
+          ...(current && !same(skill, current) ? { changed: true } : {}),
+        };
       }),
     );
   }
@@ -332,7 +363,7 @@ export async function createAddedSkills(
 
   async function preview(raw: unknown) {
     const { text, source } = await sourceText(previewInput.parse(raw));
-    return available(previewSkill(text, source));
+    return replaceable(previewSkill(text, source));
   }
 
   async function draft(
@@ -467,12 +498,38 @@ export async function createAddedSkills(
     const { hash, ...input } = addInput.parse(raw);
     const skill = await preview(input);
     if (skill.hash !== hash) fail('The skill changed after you reviewed it. Review it again.', 409);
+    const kept = {
+      name: skill.name,
+      description: skill.description,
+      body: skill.body,
+      source: skill.source,
+    };
+    if (skill.replaces) {
+      const updated = await pool.query(
+        `UPDATE added_skills SET description=$3, body=$4, source=$5, hash=$6
+         WHERE owner_id=$1 AND name=$2 AND description=$7 AND body=$8 AND source=$9`,
+        [
+          owner,
+          kept.name,
+          kept.description,
+          kept.body,
+          kept.source,
+          hashOf(kept),
+          skill.replaces.description,
+          skill.replaces.body,
+          skill.replaces.source,
+        ],
+      );
+      if (!updated.rowCount) fail('The skill changed after you reviewed it. Review it again.', 409);
+      remembered('save');
+      return skill.name;
+    }
     if ((await names()).length >= maxAdded)
       fail(`You have ${maxAdded} added skills. Forget one first.`);
     const saved = await pool.query(
       `INSERT INTO added_skills(owner_id,name,description,body,source,hash) VALUES($1,$2,$3,$4,$5,$6)
        ON CONFLICT DO NOTHING`,
-      [owner, skill.name, skill.description, skill.body, skill.source, skill.hash],
+      [owner, kept.name, kept.description, kept.body, kept.source, hashOf(kept)],
     );
     if (!saved.rowCount) fail('A skill with this name already exists. Change the name: line.', 409);
     remembered('create');

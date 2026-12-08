@@ -109,12 +109,14 @@ export interface AddedSkillPreview {
   notes: string[];
   warnings: string[];
   hash: string;
+  replaces?: { description: string; body: string; source: string; added: string };
 }
 
 export interface LocalSkill {
   path: string;
   name?: string;
   added?: boolean;
+  changed?: boolean;
 }
 
 export interface MemoryView {

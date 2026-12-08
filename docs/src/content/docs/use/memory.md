@@ -42,6 +42,8 @@ To use a skill written for another agent, such as a `SKILL.md`, open **Skills**,
 
 In the desktop app, **Import** also lists the skills it finds in `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`. Select one to see the same preview, then **Add skill**. Its source is the file's path. Nod reads only the `SKILL.md` files it finds in those folders, and only when you open **Import**.
 
+To update an added skill, import its new version with the same name: paste it, or pick it in the list, where a changed file shows **Changed since you added it**. Nod shows the lines that changed and the whole new text, and replaces the skill only when you select **Update skill**. Nod never updates an added skill on its own, and a skill added in the chat can't replace one.
+
 You can also paste a skill in the chat, or send a link to a `SKILL.md` file or a GitHub folder that holds one, and ask Nod to add it. Nod shows a card with the whole skill, what it left out and any warning. Nothing is kept until you approve that card in the Nod app. Nod reads a link only when you sent it in that chat. A skill Nod wrote itself in the chat, such as a shorter version of a long one, shows as written by Nod.
 
 Nod keeps up to 40 skills. When it needs room, the skill it used least recently moves to **Let go**. Skills you wrote or edited never move. Open a skill under **Let go** and select **Bring back** to use it again, or **Forget** to delete it. When memory reaches its size limit, the oldest entries in **Let go** drop off first. If memory is that full, a skill moved out to make room can drop off at once.

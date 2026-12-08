@@ -1071,7 +1071,9 @@ function ImportSkill({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="memory-dialog" aria-describedby={undefined} data-analytics-private>
-        <DialogTitle>{preview ? 'Review skill' : 'Add a skill'}</DialogTitle>
+        <DialogTitle>
+          {preview?.replaces ? 'Review update' : preview ? 'Review skill' : 'Add a skill'}
+        </DialogTitle>
         {preview ? (
           <div className="memory-form">
             <AddedSkillReview preview={preview} />
@@ -1086,7 +1088,7 @@ function ImportSkill({
                   })
                 }
               >
-                Add skill
+                {preview.replaces ? 'Update skill' : 'Add skill'}
               </Button>
               <Button
                 variant="ghost"
@@ -1123,7 +1125,11 @@ function ImportSkill({
                       <span>{skill.name ? skillTitle(skill.name) : skill.path}</span>
                       {(skill.added || skill.name) && (
                         <span className="memory-row-meta">
-                          {skill.added ? 'Added' : skill.path.split('/').slice(0, 3).join('/')}
+                          {skill.added
+                            ? 'Added'
+                            : skill.changed
+                              ? 'Changed since you added it'
+                              : skill.path.split('/').slice(0, 3).join('/')}
                         </span>
                       )}
                     </Button>
