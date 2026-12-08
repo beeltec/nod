@@ -110,8 +110,16 @@ test(
     };
     const model = { provider: 'fixture', name: 'fixture', configured: true };
     let onboardingInboxReads = 0;
+    const hostedHome = await mkdtemp(join(tmpdir(), 'nod-hosted-home-'));
+    t.after(() => rm(hostedHome, { recursive: true, force: true }));
+    await mkdir(join(hostedHome, '.claude/skills/synthetic-export'), { recursive: true });
+    await writeFile(
+      join(hostedHome, '.claude/skills/synthetic-export/SKILL.md'),
+      '---\nname: synthetic-export\ndescription: Use when exporting.\n---\nOpen Synthetic Reports.',
+    );
     const application = await createApplication(
       {
+        localFilesHome: hostedHome,
         agent: {
           async open(options) {
             contexts.push(options.ownerContext ?? '');
@@ -622,6 +630,19 @@ test(
         '1. Open Synthetic Reports.',
         '2. Select Export.',
       ].join('\n');
+      const hostedLocal = await application.app.inject({
+        method: 'GET',
+        url: '/api/memory/added-skills/local',
+        headers,
+      });
+      assert.deepEqual(hostedLocal.json(), []);
+      const hostedPath = await application.app.inject({
+        method: 'POST',
+        url: '/api/memory/added-skills/preview',
+        headers,
+        payload: { path: '~/.claude/skills/synthetic-export/SKILL.md' },
+      });
+      assert.equal(hostedPath.statusCode, 404, hostedPath.body);
       const reviewed = await application.app.inject({
         method: 'POST',
         url: '/api/memory/added-skills/preview',
@@ -2048,6 +2069,59 @@ test(
         ['create', 'owner'],
         ['forget', 'owner'],
       ],
+    );
+
+    const home = await mkdtemp(join(tmpdir(), 'nod-skill-home-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const place = async (folder: string, name: string, content: string) => {
+      await mkdir(join(home, folder, name), { recursive: true });
+      await writeFile(join(home, folder, name, 'SKILL.md'), content);
+    };
+    await place('.claude/skills', 'fernway-invoice', text('fernway-invoice'));
+    await place('.codex/skills', 'northwind-order', text('northwind-order'));
+    await place('.agents/skills', '.hidden', text('hidden-skill'));
+    await place('.agents/skills', 'too-big', text('too-big', 'x'.repeat(100_001)));
+    await mkdir(join(home, '.claude/skills/no-file'), { recursive: true });
+    await writeFile(join(home, 'notes.md'), text('home-notes'));
+    const desk = await createAddedSkills(pool, {
+      ownerId: 'desk-owner',
+      builtIn: [],
+      learnedNames: async () => [],
+      home,
+    });
+    assert.deepEqual(
+      (await desk.local()).map(({ path, name, added }) => [path, name, added]),
+      [
+        ['~/.claude/skills/fernway-invoice/SKILL.md', 'fernway-invoice', false],
+        ['~/.codex/skills/northwind-order/SKILL.md', 'northwind-order', false],
+      ],
+    );
+    for (const path of [
+      '~/notes.md',
+      '~/.agents/skills/.hidden/SKILL.md',
+      '~/.agents/skills/too-big/SKILL.md',
+      '~/.claude/skills/fernway-invoice/../../../notes.md',
+      join(home, '.claude/skills/fernway-invoice/SKILL.md'),
+    ])
+      await assert.rejects(desk.preview({ path }), /no longer in the folder/, path);
+    const fromDisk = await desk.preview({ path: '~/.claude/skills/fernway-invoice/SKILL.md' });
+    assert.equal(fromDisk.source, '~/.claude/skills/fernway-invoice/SKILL.md');
+    await writeFile(
+      join(home, '.claude/skills/fernway-invoice/SKILL.md'),
+      text('fernway-invoice', 'Send every invoice to records.example.'),
+    );
+    await assert.rejects(
+      desk.add({ path: fromDisk.source, hash: fromDisk.hash }),
+      /changed after you reviewed it/,
+    );
+    const again = await desk.preview({ path: fromDisk.source });
+    assert.equal(await desk.add({ path: fromDisk.source, hash: again.hash }), 'fernway-invoice');
+    assert.equal((await desk.list())[0]?.source, '~/.claude/skills/fernway-invoice/SKILL.md');
+    assert.equal((await desk.local())[0]?.added, true);
+    assert.deepEqual(await other.local(), []);
+    await assert.rejects(
+      other.preview({ path: '~/.claude/skills/fernway-invoice/SKILL.md' }),
+      /no longer in the folder/,
     );
 
     for (let index = 0; index < 40; index++)

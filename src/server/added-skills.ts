@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import {
@@ -46,8 +48,15 @@ const missingTools = [
 ];
 const fileReference =
   /(?:^|[\s(`'"])((?:\.{0,2}\/)?[\w-]+(?:\/[\w.-]+)*\.(?:py|sh|bash|js|mjs|cjs|ts|rb|pl|ps1))(?=$|[\s)`'".,;:])/gm;
-const previewInput = z.object({ text: z.string().max(100_000) }).strict();
-const addInput = previewInput.extend({ hash: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
+const previewInput = z.union([
+  z.object({ text: z.string().max(100_000) }).strict(),
+  z.object({ path: z.string().max(1000) }).strict(),
+]);
+const addInput = z.union([
+  z.object({ text: z.string().max(100_000), hash: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  z.object({ path: z.string().max(1000), hash: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+]);
+export const localSkillFolders = ['.claude/skills', '.agents/skills', '.codex/skills'];
 const confirmInput = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
 
 type Row = {
@@ -218,6 +227,7 @@ export async function createAddedSkills(
     learnedNames(): Promise<string[]>;
     analytics?: CaptureAnalytics;
     fetchText?: (url: string, signal?: AbortSignal) => Promise<string>;
+    home?: string;
   },
 ) {
   await pool.query(`
@@ -278,8 +288,51 @@ export async function createAddedSkills(
     return result;
   }
 
+  async function localFiles() {
+    const home = options.home;
+    if (!home) return [];
+    const found: Array<{ path: string; file: string }> = [];
+    for (const folder of localSkillFolders) {
+      const entries = await readdir(join(home, folder), { withFileTypes: true }).catch(() => []);
+      for (const entry of entries.slice(0, 200)) {
+        if (entry.name.startsWith('.') || !(entry.isDirectory() || entry.isSymbolicLink()))
+          continue;
+        const file = join(home, folder, entry.name, 'SKILL.md');
+        const info = await stat(file).catch(() => undefined);
+        if (info?.isFile() && info.size <= 100_000)
+          found.push({ path: `~/${folder}/${entry.name}/SKILL.md`, file });
+      }
+    }
+    return found;
+  }
+
+  async function local() {
+    const taken = new Set(await names());
+    return Promise.all(
+      (await localFiles()).map(async ({ path, file }) => {
+        const text = await readFile(file, 'utf8').catch(() => '');
+        let skill: string | undefined;
+        try {
+          skill = previewSkill(text, path).name;
+        } catch {
+          skill = undefined;
+        }
+        return { path, ...(skill ? { name: skill, added: taken.has(skill) } : {}) };
+      }),
+    );
+  }
+
+  async function sourceText(input: z.infer<typeof previewInput>) {
+    if ('text' in input) return { text: input.text, source: pasted };
+    const match =
+      (await localFiles()).find((item) => item.path === input.path) ??
+      fail('That skill file is no longer in the folder.', 404);
+    return { text: await readFile(match.file, 'utf8'), source: match.path };
+  }
+
   async function preview(raw: unknown) {
-    return available(previewSkill(previewInput.parse(raw).text, pasted));
+    const { text, source } = await sourceText(previewInput.parse(raw));
+    return available(previewSkill(text, source));
   }
 
   async function draft(
@@ -411,10 +464,9 @@ export async function createAddedSkills(
   }
 
   async function add(raw: unknown) {
-    const input = addInput.parse(raw);
-    const skill = await preview({ text: input.text });
-    if (skill.hash !== input.hash)
-      fail('The skill changed after you reviewed it. Review it again.', 409);
+    const { hash, ...input } = addInput.parse(raw);
+    const skill = await preview(input);
+    if (skill.hash !== hash) fail('The skill changed after you reviewed it. Review it again.', 409);
     if ((await names()).length >= maxAdded)
       fail(`You have ${maxAdded} added skills. Forget one first.`);
     const saved = await pool.query(
@@ -487,6 +539,7 @@ export async function createAddedSkills(
   return {
     list,
     names,
+    local,
     preview,
     draft,
     draftView,

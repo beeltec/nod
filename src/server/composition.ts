@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { transaction } from './transaction.ts';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1085,6 +1086,7 @@ async function initializeApplication(
             adapters.linkPreviews!.text!(url, signal),
         }
       : {}),
+    ...(adapters.trash ? { home: adapters.localFilesHome ?? homedir() } : {}),
   });
   const learnedSkills = createLearnedSkills({
     memory,

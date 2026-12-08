@@ -26,6 +26,7 @@ import {
   type AddedSkill,
   type AddedSkillPreview,
   type LearnedSkill,
+  type LocalSkill,
   type MemoryArchived,
   type MemoryArea,
   type MemoryImported,
@@ -1033,12 +1034,19 @@ function ImportSkill({
   onAdd,
 }: {
   onClose(): void;
-  onAdd(body: { text: string; hash: string }): Promise<void>;
+  onAdd(body: ({ text: string } | { path: string }) & { hash: string }): Promise<void>;
 }) {
   const [text, setText] = useState('');
+  const [found, setFound] = useState<LocalSkill[]>([]);
+  const [input, setInput] = useState<{ text: string } | { path: string }>({ text: '' });
   const [preview, setPreview] = useState<AddedSkillPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => {
+    api<LocalSkill[]>('/api/memory/added-skills/local')
+      .then(setFound)
+      .catch(() => setFound([]));
+  }, []);
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError('');
@@ -1049,6 +1057,16 @@ function ImportSkill({
     } finally {
       setBusy(false);
     }
+  }
+  function review(next: { text: string } | { path: string }) {
+    void run(async () => {
+      const result = await api<AddedSkillPreview>('/api/memory/added-skills/preview', {
+        method: 'POST',
+        body: JSON.stringify(next),
+      });
+      setInput(next);
+      setPreview(result);
+    });
   }
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -1063,14 +1081,21 @@ function ImportSkill({
                 disabled={busy}
                 onClick={() =>
                   void run(async () => {
-                    await onAdd({ text, hash: preview.hash });
+                    await onAdd({ ...input, hash: preview.hash });
                     onClose();
                   })
                 }
               >
                 Add skill
               </Button>
-              <Button variant="ghost" disabled={busy} onClick={() => setPreview(null)}>
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  setPreview(null);
+                  setError('');
+                }}
+              >
                 Back
               </Button>
             </div>
@@ -1080,22 +1105,37 @@ function ImportSkill({
             className="memory-form"
             onSubmit={(event) => {
               event.preventDefault();
-              void run(async () =>
-                setPreview(
-                  await api<AddedSkillPreview>('/api/memory/added-skills/preview', {
-                    method: 'POST',
-                    body: JSON.stringify({ text }),
-                  }),
-                ),
-              );
+              review({ text });
             }}
           >
+            {found.length > 0 && (
+              <Field label="Skills on this computer">
+                <div className="memory-local-skills">
+                  {found.map((skill) => (
+                    <Button
+                      key={skill.path}
+                      type="button"
+                      variant="outline"
+                      className="memory-local-skill"
+                      disabled={busy || skill.added}
+                      onClick={() => review({ path: skill.path })}
+                    >
+                      <span>{skill.name ? skillTitle(skill.name) : skill.path}</span>
+                      {(skill.added || skill.name) && (
+                        <span className="memory-row-meta">
+                          {skill.added ? 'Added' : skill.path.split('/').slice(0, 3).join('/')}
+                        </span>
+                      )}
+                    </Button>
+                  ))}
+                </div>
+              </Field>
+            )}
             <Field label="Paste a SKILL.md or another agent’s skill">
               <textarea
                 className="input memory-skill-body"
                 value={text}
-                rows={12}
-                required
+                rows={found.length ? 6 : 12}
                 autoFocus
                 onChange={(event) => setText(event.target.value)}
               />

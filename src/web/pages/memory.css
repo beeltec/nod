@@ -402,6 +402,27 @@
   max-height: min(420px, 52dvh);
   overflow-y: auto;
 }
+.memory-local-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(240px, 30dvh);
+  overflow-y: auto;
+}
+.memory-local-skill {
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.memory-local-skill > span {
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memory-local-skill > span:first-child {
+  flex-shrink: 1;
+}
 textarea.memory-skill-body {
   color: var(--foreground);
 }

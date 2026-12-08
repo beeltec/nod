@@ -3734,6 +3734,20 @@ export const approvalCases = inParts(
             ).rows;
           const drafts = async () =>
             Number((await pool.query('SELECT count(*) FROM added_skill_drafts')).rows[0].count);
+          await mkdir(join(localHome, '.agents/skills/northwind-order'), { recursive: true });
+          await writeFile(
+            join(localHome, '.agents/skills/northwind-order/SKILL.md'),
+            skill('northwind-order'),
+          );
+          const found = await request('GET', '/api/memory/added-skills/local');
+          assert.deepEqual(found.json(), [
+            {
+              path: '~/.agents/skills/northwind-order/SKILL.md',
+              name: 'northwind-order',
+              added: false,
+            },
+          ]);
+          await rm(join(localHome, '.agents'), { recursive: true });
           const link = 'https://github.com/fernway-synthetic/skills/blob/main/invoice/SKILL.md';
           const curatedBefore = curatedInputs.length;
           const decisionsBefore = decisionInputs.length;

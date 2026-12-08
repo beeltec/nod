@@ -111,6 +111,12 @@ export interface AddedSkillPreview {
   hash: string;
 }
 
+export interface LocalSkill {
+  path: string;
+  name?: string;
+  added?: boolean;
+}
+
 export interface MemoryView {
   saving: boolean;
   sensitive: boolean;
