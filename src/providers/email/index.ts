@@ -97,6 +97,7 @@ export interface EmailTransportOptions {
   maxInboundRawBytes?: number;
   rateLimit?: { maxPerSender?: number; maxGlobal?: number; windowMs?: number };
   tls?: Pick<TlsConnectionOptions, 'ca' | 'rejectUnauthorized' | 'servername'>;
+  beforeAccept?: (info: { uid: number; messageId: string }) => Promise<void> | void;
   beforeExpunge?: (info: {
     uid: number;
     messageId: string;
@@ -542,7 +543,8 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
   let connectionGeneration = 0;
   let client: ImapFlow | undefined;
   let connecting: Promise<void> | undefined;
-  let processing: Promise<void> | undefined;
+  let activeScan: { promise: Promise<void>; isCurrent: () => boolean } | undefined;
+  const inFlightScans = new Set<Promise<void>>();
   let session: ChannelSession | undefined;
   let sessionOpening: Promise<ChannelSession> | undefined;
   let writes = Promise.resolve();
@@ -592,9 +594,13 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
     options.onDrop?.({ reason, suppressed: last?.suppressed ?? 0 });
   }
 
-  function saveSession(entries: Record<string, string | null>): Promise<void> {
+  function saveSession(
+    entries: Record<string, string | null>,
+    guard?: () => boolean,
+  ): Promise<void> {
     const pending = writes.then(async () => {
       if (closed || !session) throw new Error('The email session is closed.');
+      if (guard && !guard()) return;
       await session.set(entries);
     });
     writes = pending.catch(() => {});
@@ -663,14 +669,15 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
     }
   }
 
-  async function persistState(includeThreads = false) {
+  async function persistState(includeThreads = false, guard?: () => boolean) {
+    if (guard && !guard()) return;
     const entries: Record<string, string> = {
       'imap-state': JSON.stringify(imapState),
     };
     if (includeThreads) {
       entries.threads = JSON.stringify([...threads.entries()]);
     }
-    await saveSession(entries);
+    await saveSession(entries, guard);
   }
 
   function startFallbackTimer() {
@@ -727,8 +734,9 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       });
 
       const handleDisconnect = (error?: unknown) => {
-        if (closed || gen !== connectionGeneration) return;
-        if (client === nextClient) client = undefined;
+        if (closed || gen !== connectionGeneration || client !== nextClient) return;
+        connectionGeneration++;
+        client = undefined;
         channel.available = false;
         if (error) {
           channel.error = formatEmailError(
@@ -1000,6 +1008,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
 
   async function scanMailbox(
     accept: (message: InboundMessage) => Promise<InboundAcceptResult>,
+    onGeneration?: (gen: number) => void,
   ): Promise<void> {
     if (closed) return;
     await ensureSession();
@@ -1010,6 +1019,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
     }
     const activeClient = client;
     const gen = connectionGeneration;
+    onGeneration?.(gen);
     const isCurrent = () =>
       !closed &&
       gen === connectionGeneration &&
@@ -1042,8 +1052,9 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       uidValidityStr = String(mailbox.uidValidity);
       if (imapState.mailboxKey !== mailboxKey || imapState.uidValidity !== uidValidityStr) {
         imapState = { mailboxKey, uidValidity: uidValidityStr, lastUid: 0 };
-        await persistState();
+        await persistState(false, isCurrent);
       }
+      if (!isCurrent()) return;
       if (mailbox.exists > 0) {
         const listed = await listCandidates(activeClient, imapState.lastUid);
         candidates = listed.items;
@@ -1052,16 +1063,17 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
     } finally {
       scanLock.release();
     }
-    if (hasMore) needsScan = true;
+    if (hasMore && isCurrent()) needsScan = true;
 
     for (const meta of candidates) {
       if (!isCurrent()) return;
       const uid = meta.uid;
 
       const rejectAndAdvance = async (reason: EmailDropReason) => {
+        if (!isCurrent()) return;
         recordDrop(reason);
-        imapState = { ...imapState, lastUid: uid };
-        await persistState();
+        imapState = { ...imapState, lastUid: Math.max(imapState.lastUid, uid) };
+        await persistState(false, isCurrent);
       };
 
       if ((meta.size ?? 0) > maxInboundRawBytes) {
@@ -1077,8 +1089,9 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       );
       if (headerDownload.kind === 'stale') return;
       if (headerDownload.kind === 'missing') {
-        imapState = { ...imapState, lastUid: uid };
-        await persistState();
+        if (!isCurrent()) return;
+        imapState = { ...imapState, lastUid: Math.max(imapState.lastUid, uid) };
+        await persistState(false, isCurrent);
         continue;
       }
       if (headerDownload.kind === 'oversized') {
@@ -1095,8 +1108,9 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       const downloaded = await downloadBoundedMessage(activeClient, uid, uidValidityStr, isCurrent);
       if (downloaded.kind === 'stale') return;
       if (downloaded.kind === 'missing') {
-        imapState = { ...imapState, lastUid: uid };
-        await persistState();
+        if (!isCurrent()) return;
+        imapState = { ...imapState, lastUid: Math.max(imapState.lastUid, uid) };
+        await persistState(false, isCurrent);
         continue;
       }
       if (downloaded.kind === 'oversized') {
@@ -1179,6 +1193,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
         sentAt: parsedMessage.sentAt,
       };
 
+      await options.beforeAccept?.({ uid, messageId: intakeKey });
       if (!isCurrent()) return;
 
       const previousThread = threads.get(intakeKey);
@@ -1196,7 +1211,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       }
 
       const rollbackThread = () => {
-        if (senderRole !== 'owner') return;
+        if (!isCurrent() || senderRole !== 'owner') return;
         if (hadPreviousThread && previousThread) threads.set(intakeKey, previousThread);
         else threads.delete(intakeKey);
       };
@@ -1214,6 +1229,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
         return;
       }
       if (outcome === 'rejected') {
+        if (!isCurrent()) return;
         rollbackThread();
         const reason: EmailDropReason =
           senderRole === 'external' && config.senderMode === 'denylist'
@@ -1223,14 +1239,15 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
         continue;
       }
 
+      if (!isCurrent()) return;
       await options.beforeExpunge?.({ uid, messageId: intakeKey, outcome });
       if (!isCurrent()) return;
 
       const expunged = await expungeOrFlagUid(activeClient, uid, uidValidityStr, isCurrent);
-      if (!expunged) return;
+      if (!expunged || !isCurrent()) return;
 
-      imapState = { ...imapState, lastUid: uid };
-      await persistState(senderRole === 'owner');
+      imapState = { ...imapState, lastUid: Math.max(imapState.lastUid, uid) };
+      await persistState(senderRole === 'owner', isCurrent);
       if (outcome === 'committed') {
         if (senderRole === 'external') {
           rateLimiter.consume(fromAddress);
@@ -1267,29 +1284,39 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
     },
     async poll(accept) {
       if (closed) return;
-      if (processing) {
-        await processing;
-        return;
+      if (activeScan?.isCurrent()) {
+        await activeScan.promise;
+        if (closed || !needsScan || activeScan?.isCurrent()) return;
       }
-      const run = scanMailbox(accept).catch((error) => {
-        if (closed) return;
-        if (error instanceof MessagingConnectionError) throw error;
-        const formatted = formatEmailError(
-          'IMAP',
-          config.imapHost,
-          config.imapPort,
-          error,
-          secrets,
-        );
-        channel.error = formatted;
-        throw new MessagingConnectionError(formatted);
-      });
-      processing = run;
-      try {
-        await run;
-      } finally {
-        if (processing === run) processing = undefined;
-      }
+      let scanGen: number | undefined;
+      let entry: { promise: Promise<void>; isCurrent: () => boolean };
+      const run = scanMailbox(accept, (gen) => {
+        scanGen = gen;
+      })
+        .catch((error) => {
+          if (closed) return;
+          if (error instanceof MessagingConnectionError) throw error;
+          const formatted = formatEmailError(
+            'IMAP',
+            config.imapHost,
+            config.imapPort,
+            error,
+            secrets,
+          );
+          channel.error = formatted;
+          throw new MessagingConnectionError(formatted);
+        })
+        .finally(() => {
+          inFlightScans.delete(run);
+          if (activeScan === entry) activeScan = undefined;
+        });
+      entry = {
+        promise: run,
+        isCurrent: () => !closed && (scanGen === undefined || scanGen === connectionGeneration),
+      };
+      inFlightScans.add(run);
+      activeScan = entry;
+      await run;
     },
     async receive() {
       return { status: 404, body: { error: 'Email does not use a webhook.' } };
@@ -1517,7 +1544,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       active?.close();
       transporter?.close();
       transporter = undefined;
-      await Promise.allSettled([connecting, processing, writes]);
+      await Promise.allSettled([connecting, ...inFlightScans, writes]);
       const openSession = session ?? (await sessionOpening?.catch(() => undefined));
       session = undefined;
       await openSession?.close().catch(() => {});

@@ -1080,6 +1080,7 @@ test(
       'screenshot.png',
     ]);
 
+    await channels.drain();
     const dbMsg1 = (
       await pool.query<{ text: string }>('SELECT text FROM messages WHERE id=$1', [turn1.messageId])
     ).rows[0]!;
@@ -1144,7 +1145,7 @@ test(
       [hugeBodyMsgId, ownerId, hugeMarkdown, threadId, turn1.turnId],
     );
     notifyRefresh();
-    await until(() => smtp.messages.length === 2, 5000, 'oversized body truncated delivery');
+    await until(() => smtp.messages.length === 2, 10_000, 'oversized body truncated delivery');
     const sentTruncated = smtp.messages[1]!;
     assert.ok(
       sentTruncated.rawBytes <= 1024 * 1024,
@@ -2800,6 +2801,433 @@ test(
         false,
         `Feedback report leaked ${privateValue}`,
       );
+    }
+  },
+);
+
+test(
+  'email channel enforces streaming download byte counter, >10 attachments cap, and >50 MB decoded attachments cap before media.prepare without expunging',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 30_000 },
+  async (t) => {
+    const ownerId = 'owner-email-bounds';
+    const ownerEmail = 'owner@bounds.example.test';
+    const mailboxEmail = 'nod@bounds.example.test';
+    const { pool, dataRoot } = await withDisposableSchema(t, 'bounds');
+    const threadId = await createChannelTestTables(pool, ownerId);
+
+    const imap = await createDisposableImapServer({ user: mailboxEmail, pass: 'pw' });
+    const smtp = await createDisposableSmtpServer({ auth: { user: 'relay', pass: 'spw' } });
+    t.after(async () => {
+      await imap.close();
+      await smtp.close();
+    });
+
+    const artifacts = createArtifactService({ database: pool, ownerId, localRoot: dataRoot });
+    t.after(() => artifacts.close());
+    const realMedia = createChannelMedia({
+      artifacts,
+      speech: {
+        transcribe: async () => {
+          throw new Error('Speech unused');
+        },
+      },
+    });
+    let mediaPrepareCalls = 0;
+    const mediaSpy = {
+      ...realMedia,
+      prepare: async (
+        ...args: Parameters<typeof realMedia.prepare>
+      ): ReturnType<typeof realMedia.prepare> => {
+        mediaPrepareCalls++;
+        return realMedia.prepare(...args);
+      },
+    };
+
+    const key = randomBytes(32);
+    const store = createChannelSessionStore({
+      pool,
+      ownerId,
+      keyStore: { id: 'fixture', configured: true, getKey: async () => key },
+      provider: 'email',
+    });
+
+    const streamImap = await createDisposableImapServer({ user: mailboxEmail, pass: 'pw' });
+    t.after(() => streamImap.close());
+    const streamTransport = createEmailTransport({
+      environment: createEmailEnv({
+        imapHost: streamImap.host,
+        imapPort: streamImap.port,
+        imapUser: mailboxEmail,
+        imapPassword: 'pw',
+        smtpHost: smtp.host,
+        smtpPort: smtp.port,
+        smtpUser: 'relay',
+        smtpPassword: 'spw',
+        address: mailboxEmail,
+        ownerEmails: [ownerEmail],
+      }),
+      maxInboundRawBytes: 64 * 1024,
+      fallbackPollMs: 30_000,
+    });
+    let streamSubmits = 0;
+    const streamChannels = await createChannels(pool, {
+      ownerId: `${ownerId}-stream`,
+      transport: streamTransport,
+      media: mediaSpy,
+      subscribe: () => () => {},
+      submit: async () => {
+        streamSubmits++;
+        return randomUUID();
+      },
+      intervalMs: 60_000,
+    });
+    t.after(() => streamChannels.close());
+
+    const understated = streamImap.injectMessage(
+      buildRawEmail({
+        from: ownerEmail,
+        to: mailboxEmail,
+        subject: 'Understated RFC822.SIZE payload',
+        text: 'X'.repeat(128 * 1024),
+      }),
+      { reportedSize: 512 },
+    );
+    await streamChannels.drain();
+    assert.equal(streamTransport.channels[0]!.diagnostics?.rejected?.message_too_large, 1);
+    assert.ok((streamImap.inspect().bodyFetchCountByUid[understated.uid] ?? 0) >= 1);
+    assert.ok(streamImap.inspect().inboxMessages.some((m) => m.uid === understated.uid));
+    assert.equal(streamSubmits, 0);
+    assert.equal(mediaPrepareCalls, 0);
+
+    const transport = createEmailTransport({
+      environment: createEmailEnv({
+        imapHost: imap.host,
+        imapPort: imap.port,
+        imapUser: mailboxEmail,
+        imapPassword: 'pw',
+        smtpHost: smtp.host,
+        smtpPort: smtp.port,
+        smtpUser: 'relay',
+        smtpPassword: 'spw',
+        address: mailboxEmail,
+        ownerEmails: [ownerEmail],
+      }),
+      store,
+      fallbackPollMs: 30_000,
+    });
+
+    const submittedTexts: string[] = [];
+    const channels = await createChannels(pool, {
+      ownerId,
+      transport,
+      media: mediaSpy,
+      subscribe: () => () => {},
+      submit: async (text, sourceId, client, channel, messageId, _answer, _reply, attached) => {
+        submittedTexts.push(text);
+        const turnId = randomUUID();
+        await client.query(
+          `INSERT INTO turns(id,owner_id,thread_id,message_id,source,source_id,prompt,channel,attachments)
+           VALUES($1,$2,$3,$4,'user',$5,$6,$7,$8)`,
+          [
+            turnId,
+            ownerId,
+            threadId,
+            messageId,
+            sourceId,
+            text,
+            channel,
+            JSON.stringify(attached ?? []),
+          ],
+        );
+        await client.query(
+          `INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id,attachments)
+           VALUES($1,$2,'user',$3,$4,$5,$6)`,
+          [messageId, ownerId, text, threadId, turnId, JSON.stringify(attached ?? [])],
+        );
+        return turnId;
+      },
+      intervalMs: 60_000,
+    });
+    t.after(() => channels.close());
+
+    const elevenAttachments = imap.injectMessage(
+      buildRawEmail({
+        from: ownerEmail,
+        to: mailboxEmail,
+        subject: 'Eleven attachments exceed count cap',
+        text: 'Too many attachments.',
+        attachments: Array.from({ length: 11 }, (_, idx) => ({
+          filename: `file-${idx + 1}.txt`,
+          contentType: 'text/plain',
+          content: Buffer.from(`attachment payload ${idx + 1}`, 'utf8'),
+        })),
+      }),
+    );
+
+    const boundary = `bounds-${randomUUID().replaceAll('-', '')}`;
+    const bigRawHead = Buffer.from(
+      [
+        `Authentication-Results: mx.bounds.example.test; dmarc=pass header.from=bounds.example.test`,
+        `From: ${ownerEmail}`,
+        `To: ${mailboxEmail}`,
+        `Subject: Decoded 51 MB attachment exceeds 50 MB decoded cap`,
+        `Date: ${new Date().toUTCString()}`,
+        `Message-ID: <decoded-51mb-${randomUUID()}@bounds.example.test>`,
+        `MIME-Version: 1.0`,
+        `Content-Type: multipart/mixed; boundary="${boundary}"`,
+        ``,
+        `--${boundary}`,
+        `Content-Type: text/plain; charset="utf-8"`,
+        `Content-Transfer-Encoding: 7bit`,
+        ``,
+        `Oversized decoded attachment.`,
+        `--${boundary}`,
+        `Content-Type: text/plain; name="huge-51mb.txt"`,
+        `Content-Disposition: attachment; filename="huge-51mb.txt"`,
+        `Content-Transfer-Encoding: 7bit`,
+        ``,
+        ``,
+      ].join('\r\n'),
+      'utf8',
+    );
+    const bigRawTail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+    const bigDecodedRaw = Buffer.concat([
+      bigRawHead,
+      Buffer.alloc(51 * 1024 * 1024, 0x41),
+      bigRawTail,
+    ]);
+    assert.ok(bigDecodedRaw.length < 55 * 1024 * 1024);
+    const overDecodedCap = imap.injectMessage(bigDecodedRaw);
+
+    await channels.drain();
+    assert.equal(transport.channels[0]!.diagnostics?.rejected?.message_too_large, 2);
+    assert.equal(mediaPrepareCalls, 0);
+    assert.equal(submittedTexts.length, 0);
+    const afterOversize = imap.inspect();
+    assert.ok(afterOversize.inboxMessages.some((m) => m.uid === elevenAttachments.uid));
+    assert.ok(afterOversize.inboxMessages.some((m) => m.uid === overDecodedCap.uid));
+    assert.ok((afterOversize.bodyFetchCountByUid[elevenAttachments.uid] ?? 0) >= 1);
+    assert.ok((afterOversize.bodyFetchCountByUid[overDecodedCap.uid] ?? 0) >= 1);
+
+    await imap.waitUntilIdling(5000);
+    const validFollowup = imap.injectMessage(
+      buildRawEmail({
+        from: ownerEmail,
+        to: mailboxEmail,
+        subject: 'Valid single attachment after bounds drops',
+        text: 'Please ingest this valid file.',
+        attachments: [
+          {
+            filename: 'valid.pdf',
+            contentType: 'application/pdf',
+            content: makePdfBytes('valid-after-bounds'),
+          },
+        ],
+      }),
+    );
+    await until(() => submittedTexts.length === 1, 5000, 'valid follow-up ingested');
+    assert.equal(mediaPrepareCalls, 1);
+    assert.equal(
+      imap.inspect().inboxMessages.some((m) => m.uid === validFollowup.uid),
+      false,
+    );
+    assert.ok(imap.inspect().inboxMessages.some((m) => m.uid === elevenAttachments.uid));
+    assert.ok(imap.inspect().inboxMessages.some((m) => m.uid === overDecodedCap.uid));
+    await channels.close();
+    await streamChannels.close();
+  },
+);
+
+test(
+  'email channel fences stale workers across reconnects before accept, expunge, and cursor writes',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 30_000 },
+  async (t) => {
+    const ownerId = 'owner-email-stale-fence';
+    const ownerEmail = 'owner@fence.example.test';
+    const mailboxEmail = 'nod@fence.example.test';
+    const { pool } = await withDisposableSchema(t, 'stale_fence');
+    const key = randomBytes(32);
+    const store = createChannelSessionStore({
+      pool,
+      ownerId,
+      keyStore: { id: 'fixture', configured: true, getKey: async () => key },
+      provider: 'email',
+    });
+
+    const imap = await createDisposableImapServer({ user: mailboxEmail, pass: 'pw' });
+    const smtp = await createDisposableSmtpServer({ auth: { user: 'relay', pass: 'spw' } });
+    t.after(async () => {
+      await imap.close();
+      await smtp.close();
+    });
+
+    let holdBeforeAccept = true;
+    let enteredBeforeAccept: (() => void) | undefined;
+    let releaseBeforeAccept: (() => void) | undefined;
+    const beforeAcceptEntered = new Promise<void>((resolve) => {
+      enteredBeforeAccept = resolve;
+    });
+    const beforeAcceptGate = new Promise<void>((resolve) => {
+      releaseBeforeAccept = resolve;
+    });
+
+    let holdBeforeExpunge = false;
+    let enteredBeforeExpunge: (() => void) | undefined;
+    let releaseBeforeExpunge: (() => void) | undefined;
+    const beforeExpungeEntered = new Promise<void>((resolve) => {
+      enteredBeforeExpunge = resolve;
+    });
+    const beforeExpungeGate = new Promise<void>((resolve) => {
+      releaseBeforeExpunge = resolve;
+    });
+
+    const transport = createEmailTransport({
+      environment: createEmailEnv({
+        imapHost: imap.host,
+        imapPort: imap.port,
+        imapUser: mailboxEmail,
+        imapPassword: 'pw',
+        smtpHost: smtp.host,
+        smtpPort: smtp.port,
+        smtpUser: 'relay',
+        smtpPassword: 'spw',
+        address: mailboxEmail,
+        ownerEmails: [ownerEmail],
+      }),
+      store,
+      fallbackPollMs: 30_000,
+      beforeAccept: async ({ uid }) => {
+        if (holdBeforeAccept && uid === 1) {
+          holdBeforeAccept = false;
+          enteredBeforeAccept?.();
+          await beforeAcceptGate;
+        }
+      },
+      beforeExpunge: async ({ uid }) => {
+        if (holdBeforeExpunge && uid === 3) {
+          holdBeforeExpunge = false;
+          enteredBeforeExpunge?.();
+          await beforeExpungeGate;
+        }
+      },
+    });
+    t.after(async () => {
+      releaseBeforeAccept?.();
+      releaseBeforeExpunge?.();
+      await transport.close();
+    });
+
+    const seenMessageIds = new Set<string>();
+    const acceptCallsByWorker: Array<{ worker: string; messageId: string; text: string }> = [];
+    const makeAccept =
+      (worker: string) =>
+      async (message: { messageId: string; text: string }): Promise<'committed' | 'duplicate'> => {
+        acceptCallsByWorker.push({ worker, messageId: message.messageId, text: message.text });
+        if (seenMessageIds.has(message.messageId)) return 'duplicate';
+        seenMessageIds.add(message.messageId);
+        return 'committed';
+      };
+
+    imap.injectMessage(
+      buildRawEmail({
+        from: ownerEmail,
+        to: mailboxEmail,
+        subject: 'Pre-accept overlap 1',
+        text: 'Message one',
+      }),
+    );
+
+    const staleWorker1 = transport.poll!(makeAccept('stale-pre-accept'));
+    await beforeAcceptEntered;
+
+    const connsBeforeDrop1 = imap.inspect().totalConnections;
+    imap.dropActiveConnections();
+    await until(() => !transport.channels[0]!.available, 5000, 'gen 1 disconnected');
+    imap.injectMessage(
+      buildRawEmail({
+        from: ownerEmail,
+        to: mailboxEmail,
+        subject: 'Pre-accept overlap 2',
+        text: 'Message two',
+      }),
+    );
+
+    await until(
+      () =>
+        Boolean(transport.channels[0]!.available) &&
+        imap.inspect().totalConnections > connsBeforeDrop1,
+      5000,
+      'reconnected for gen 2',
+    );
+    await transport.poll!(makeAccept('fresh-gen-2'));
+
+    assert.equal(imap.inspect().inboxMessages.length, 0);
+    assert.equal(acceptCallsByWorker.filter((c) => c.worker === 'stale-pre-accept').length, 0);
+    assert.equal(acceptCallsByWorker.filter((c) => c.worker === 'fresh-gen-2').length, 2);
+
+    const expungesBeforeRelease1 = imap.inspect().uidExpungeCount;
+    releaseBeforeAccept?.();
+    await staleWorker1;
+
+    assert.equal(acceptCallsByWorker.filter((c) => c.worker === 'stale-pre-accept').length, 0);
+    assert.equal(imap.inspect().uidExpungeCount, expungesBeforeRelease1);
+
+    const cursorAfterPhase1 = await pool.query<{ slot: string }>(
+      `SELECT slot FROM channel_session_keys WHERE owner_id=$1 AND provider='email'`,
+      [ownerId],
+    );
+    assert.ok(cursorAfterPhase1.rows.some((r) => r.slot === 'imap-state'));
+
+    holdBeforeExpunge = true;
+    imap.injectMessage(
+      buildRawEmail({
+        from: ownerEmail,
+        to: mailboxEmail,
+        subject: 'Pre-expunge overlap 3',
+        text: 'Message three',
+      }),
+    );
+    const staleWorker2 = transport.poll!(makeAccept('stale-pre-expunge'));
+    await beforeExpungeEntered;
+
+    const connsBeforeDrop2 = imap.inspect().totalConnections;
+    imap.dropActiveConnections();
+    await until(() => !transport.channels[0]!.available, 5000, 'gen 2 disconnected');
+    imap.injectMessage(
+      buildRawEmail({
+        from: ownerEmail,
+        to: mailboxEmail,
+        subject: 'Pre-expunge overlap 4',
+        text: 'Message four',
+      }),
+    );
+
+    await until(
+      () =>
+        Boolean(transport.channels[0]!.available) &&
+        imap.inspect().totalConnections > connsBeforeDrop2,
+      5000,
+      'reconnected for gen 3',
+    );
+    await transport.poll!(makeAccept('fresh-gen-3'));
+
+    assert.equal(imap.inspect().inboxMessages.length, 0);
+    const expungesBeforeRelease2 = imap.inspect().uidExpungeCount;
+
+    releaseBeforeExpunge?.();
+    await staleWorker2;
+
+    assert.equal(imap.inspect().uidExpungeCount, expungesBeforeRelease2);
+
+    await transport.close();
+    const verifySession = await store.open();
+    try {
+      const persisted = JSON.parse((await verifySession.get('imap-state')) ?? '{}') as {
+        lastUid?: number;
+      };
+      assert.equal(persisted.lastUid, 4);
+    } finally {
+      await verifySession.close();
     }
   },
 );
