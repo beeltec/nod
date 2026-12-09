@@ -505,8 +505,6 @@ input[type='range']:disabled {
   flex: 1 0 auto;
 }
 .messages > .thinking:not([hidden]) {
-  position: relative;
-  z-index: 3;
   margin-top: auto;
 }
 .messages > .thinking:not([hidden]):last-child {
@@ -1186,6 +1184,9 @@ input[type='range']:disabled {
   );
   pointer-events: none;
   z-index: 2;
+}
+.chat-page:has(.messages > .thinking:not([hidden]):last-child) .chat-bottom-fade:not([data-away]) {
+  height: 16px;
 }
 .chat-bottom-fade[data-away] {
   height: 88px;
