@@ -759,7 +759,7 @@ input[type='range']:disabled {
 .message-text ul,
 .message-text ol {
   margin: 8px 0 12px;
-  padding-left: 24px;
+  padding-inline-start: 24px;
 }
 .message-text ul {
   list-style: disc;
@@ -768,7 +768,7 @@ input[type='range']:disabled {
   list-style: decimal;
 }
 .message-text li {
-  padding-left: 0;
+  padding-inline-start: 0;
   margin: 4px 0;
 }
 .message-text li > p {
@@ -855,8 +855,8 @@ input[type='range']:disabled {
   font-weight: 500;
 }
 .message-text blockquote {
-  border-left: 3px solid var(--border);
-  padding-left: 12px;
+  border-inline-start: 3px solid var(--border);
+  padding-inline-start: 12px;
   margin: 12px 0;
   color: var(--muted-foreground);
 }

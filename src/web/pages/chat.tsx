@@ -129,6 +129,15 @@ function restoreScrollPosition(element: HTMLElement, position: ReturnType<typeof
       anchor.getBoundingClientRect().top - element.getBoundingClientRect().top - position.offset;
   else element.scrollTop = position.top;
 }
+function positionInView(element: HTMLElement, position: ReturnType<typeof scrollPosition>) {
+  const anchor = Array.from(element.querySelectorAll<HTMLElement>('[data-message-id]')).find(
+    (message) => message.dataset.messageId === position.id,
+  );
+  if (!anchor) return Math.abs(element.scrollTop - position.top) < element.clientHeight / 2;
+  const viewport = element.getBoundingClientRect();
+  const rect = anchor.getBoundingClientRect();
+  return rect.bottom > viewport.top && rect.top < viewport.bottom;
+}
 function atOrBefore(
   message: Pick<Message, 'id' | 'createdAt'>,
   boundary: Pick<Message, 'id' | 'createdAt'>,
@@ -424,6 +433,8 @@ type MessageRowActions = {
 
 const MemoizedMessageRow = memo(function MemoizedMessageRow({
   message,
+  speakerName,
+  replyFrom,
   workTitle,
   workStatus,
   workDone,
@@ -448,10 +459,11 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
   arriving,
   grouped,
   handoff,
-  speakerName,
   actionsRef,
 }: {
   message: Message;
+  speakerName?: string;
+  replyFrom?: string;
   workTitle?: string;
   workStatus?: MessageWork['status'];
   workDone?: boolean;
@@ -476,7 +488,6 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
   arriving: boolean;
   grouped: boolean;
   handoff: boolean;
-  speakerName?: string;
   actionsRef: { current: MessageRowActions };
 }) {
   const work: MessageWork | undefined =
@@ -497,7 +508,7 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
     <MessageBubble
       message={message}
       speakerName={speakerName}
-      replyFrom={message.replyTo?.role === 'assistant' ? speakerName : undefined}
+      replyFrom={replyFrom}
       work={work}
       task={
         startedTask ? (
@@ -1510,11 +1521,12 @@ export function Chat({
       if ((detail?.botId ?? undefined) !== chat?.id) return;
       if (typeof detail?.messageId === 'string') {
         unreadPositioned.current = 'target';
-        returnPosition.current = scrollPosition(scroll.current);
+        const shown = Boolean(scroll.current?.getClientRects().length);
+        returnPosition.current = shown ? scrollPosition(scroll.current) : null;
         cancelHistory();
         setFocusTarget(null);
         focusLoading.current = true;
-        setCanReturn(true);
+        setCanReturn(shown);
         const expectedThread = threadRef.current;
         const expectedEpoch = hiddenHistory.current.epoch;
         const version = ++focusRequest.current;
@@ -1584,6 +1596,14 @@ export function Chat({
       requestAnimationFrame(() => {
         if (version !== focusRequest.current || !target.isConnected) return;
         target.scrollIntoView({ block: 'center', behavior: 'instant' });
+        if (
+          scroll.current &&
+          returnPosition.current &&
+          positionInView(scroll.current, returnPosition.current)
+        ) {
+          returnPosition.current = null;
+          setCanReturn(false);
+        }
         target.focus({ preventScroll: true });
         target.classList.add('message-focused');
         setTimeout(() => target.classList.remove('message-focused'), 1600);
@@ -2766,6 +2786,8 @@ export function Chat({
               <MemoizedMessageRow
                 key={message.streamId ?? message.id}
                 message={message}
+                speakerName={chat?.name}
+                replyFrom={message.replyTo?.role === 'assistant' ? chat?.name : undefined}
                 workTitle={work?.title}
                 workStatus={workStatus}
                 workDone={workTask?.status === 'done'}
@@ -2813,7 +2835,6 @@ export function Chat({
                   !sending &&
                   state.turns.some((turn) => turn.handoffMessageId === message.id)
                 }
-                speakerName={chat?.name}
                 actionsRef={messageRowActionsRef}
               />
             )}

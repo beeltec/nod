@@ -438,6 +438,8 @@ test(
     let planAnswer: (owner: string) => unknown = () => null;
     let followAnswer: unknown = { offer: null };
     const followInputs: object[] = [];
+    let languageAnswer: unknown = null;
+    const languageInputs: object[] = [];
     let planGate: Promise<void> | undefined;
     const suggestionApps = new Map<string, Connection[]>();
     const onboardingFor = (
@@ -455,6 +457,10 @@ test(
             return configured();
           },
           curate: async ({ task, input }) => {
+            if (task === 'ideas' && 'conversationLanguage' in input) {
+              languageInputs.push(structuredClone(input));
+              return languageAnswer;
+            }
             if (task === 'ideas') {
               followInputs.push(structuredClone(input));
               return followAnswer;
@@ -8205,6 +8211,61 @@ test(
               );
               assert.equal(/Slack/.test(sent[0].text), mode !== 'nothing_prepared', mode);
             }
+            assert.equal(
+              (await offerMessages())[0].text,
+              'I can also brief you on your day every morning. Want me to set it up?',
+            );
+            const french = await fresh(generic, 'Parle-moi toujours en français, s’il te plaît');
+            await quietFor(french.turnId);
+            const pitchFr =
+              'Je peux aussi te faire un point sur ta journée chaque matin. Tu veux que je le mette en place ?';
+            languageAnswer = {
+              intro: pitchFr,
+              items: [],
+              closing: null,
+              titles: ['Fais-moi un point sur ma journée chaque matin'],
+            };
+            await offers.offer();
+            languageAnswer = null;
+            const [translated] = await offerMessages();
+            assert.equal(translated.text, pitchFr);
+            assert.equal(translated.suggestions.intro, pitchFr);
+            assert.deepEqual(
+              translated.suggestions.tasks.map((task: { title: string; request?: string }) => [
+                task.title,
+                task.request,
+              ]),
+              [
+                [
+                  'Fais-moi un point sur ma journée chaque matin',
+                  'Brief me on my day every morning',
+                ],
+              ],
+            );
+            assert.match(JSON.stringify(languageInputs.at(-1)), /Parle-moi toujours en français/);
+            const again = await thread.submitUserMessage('Merci, je regarde ça plus tard');
+            await waitFor(settled(again.turnId));
+            await quietFor(again.turnId);
+            await db.pool.query(
+              "UPDATE onboarding_suggestions SET offered_at=now()-interval '2 days' WHERE owner_id=$1",
+              [ownerId],
+            );
+            await offers.offer();
+            assert.equal((await offerMessages()).length, 1);
+            const withLink = await fresh(generic, 'Parle-moi toujours en français, s’il te plaît');
+            await quietFor(withLink.turnId);
+            languageAnswer = {
+              intro: 'Je peux aussi te faire un point chaque matin sur nod.example. Tu veux ?',
+              items: [],
+              closing: null,
+              titles: ['Fais-moi un point sur ma journée chaque matin'],
+            };
+            await offers.offer();
+            languageAnswer = null;
+            assert.equal(
+              (await offerMessages())[0].text,
+              'I can also brief you on your day every morning. Want me to set it up?',
+            );
             for (const mode of [
               'cleared',
               'unread_source',

@@ -49,6 +49,7 @@ import {
 } from '../lib/message-links';
 import {
   rehypeDropBlankMessage,
+  rehypeTextDirection,
   rehypeLocalLinks,
   rehypeMessageBreaks,
   remarkLinkDestinations,
@@ -288,6 +289,7 @@ export const MessageText = memo(function MessageText({
             rehypeMessageBreaks,
             rehypeLocalLinks,
             [rehypeSanitize, messageSchema],
+            rehypeTextDirection,
             rehypeDropBlankMessage,
           ]}
           components={{
