@@ -1,21 +1,21 @@
 ---
-title: Telegram and WhatsApp
-description: Chat with Nod from Telegram or WhatsApp, set up each channel, and finish private steps such as sign-in and payments in the Nod app.
+title: Telegram, WhatsApp, and Email
+description: Chat with Nod from Telegram, WhatsApp, or Email, set up each channel, and finish private steps such as sign-in and payments in the Nod app.
 sidebar:
   order: 7
 ---
 
 import { Steps, TabItem, Tabs } from '@astrojs/starlight/components';
 
-You can chat with Nod from Telegram or WhatsApp. It's the same conversation, memory and tasks as in the Nod app.
+You can chat with Nod from Telegram, WhatsApp, or Email. It's the same conversation, memory, and tasks as in the Nod app.
 
-With the desktop app's local assistant, channels reply only while Nod is on, on an awake computer with an internet connection and the channel connected. Closing the window keeps Nod on. While a channel is connected and the computer is plugged in, [Keep this computer awake when plugged in](/get-started/install-desktop/#keep-your-computer-awake) stops it from sleeping when it's left idle. Turning off Nod or sleeping the computer stops live replies. Messages sent while Nod is stopped may arrive after it restarts and reconnects, but Nod does not read old WhatsApp history. If no reply appears, send the message again.
+With the desktop app's local assistant, channels reply only while Nod is on, on an awake computer with an internet connection and the channel connected. Closing the window keeps Nod on. While a channel is connected and the computer is plugged in, [Keep this computer awake when plugged in](/get-started/install-desktop/#keep-your-computer-awake) stops it from sleeping when it's left idle. Turning off Nod or sleeping the computer stops live replies. Messages sent to Telegram or Email while Nod is stopped can arrive after it restarts and reconnects, while Nod does not read old WhatsApp history. If no reply appears, send the message again.
 
 With a [self-hosted server](/deploy/self-host/), channels stay connected while the server runs. You can close the web or desktop app.
 
-If the desktop app runs Nod, quitting it stops Telegram and WhatsApp replies. The computer must stay awake. Reconnect cannot receive messages while Nod is stopped.
+If the desktop app runs Nod, quitting it stops Telegram, WhatsApp, and Email replies. The computer must stay awake. Reconnect cannot receive messages while Nod is stopped.
 
-Nod replies in the app you wrote from. Schedule results, nudges and other messages Nod starts on its own also go to the chat app you used last, Telegram or WhatsApp, if you've written from one. Pressing **Start** in Telegram, or sending the message that links another phone to WhatsApp, counts as writing from it. Everything also shows in the chat in the Nod app.
+Nod replies in the channel you wrote from. Schedule results, nudges, and other messages Nod starts on its own also go to the channel you used last, Telegram, WhatsApp, or Email, if you've written from one. Pressing **Start** in Telegram, or sending the message that links another phone to WhatsApp, counts as writing from it. When an allowed external sender emails Nod and you haven't written from Telegram or WhatsApp, Nod delivers the notification to your primary owner email address as well as in the Nod app. Everything also shows in the chat in the Nod app.
 
 Until you connect a channel, Nod offers one when you save a new schedule: **Telegram** or **WhatsApp** opens its setup here, and **Not now** stops the offer for good. See [Get results on your phone](/use/schedules/#get-results-on-your-phone).
 
@@ -23,21 +23,21 @@ Nod uses your conversation language for pairing notices and private-step guidanc
 
 ## Before you start
 
-|                     | Telegram                                | WhatsApp with a QR code                            |
-| ------------------- | --------------------------------------- | -------------------------------------------------- |
-| You need            | A Telegram bot, made with BotFather     | A registered WhatsApp account                      |
-| Works on a laptop   | Yes                                     | Yes                                                |
-| Who can message Nod | The Telegram account that pressed Start | Message yourself, and a phone you link with a code |
-| Files from Nod      | Images, documents, video and audio      | Images, documents, video and audio                 |
-| When Nod can write  | While Nod runs                          | While Nod runs and WhatsApp is connected           |
+|                     | Telegram                                | WhatsApp with a QR code                            | Email                                                                                                                    |
+| ------------------- | --------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| You need            | A Telegram bot, made with BotFather     | A registered WhatsApp account                      | A dedicated mailbox with IMAP and SMTP, plus an optional separate SMTP relay                                             |
+| Works on a laptop   | Yes                                     | Yes                                                | Yes                                                                                                                      |
+| Who can message Nod | The Telegram account that pressed Start | Message yourself, and a phone you link with a code | Your owner email addresses for two-way chat, plus optional allowlisted or non-blocked external senders as untrusted mail |
+| Files from Nod      | Images, documents, video and audio      | Images, documents, video and audio                 | Attachments up to a configurable outbound size limit (default 20 MB)                                                     |
+| When Nod can write  | While Nod runs                          | While Nod runs and WhatsApp is connected           | While Nod runs                                                                                                           |
 
 The QR connection does not need a Meta developer account, an API token, or a public callback address. It uses Baileys, an unofficial WhatsApp client, so there's a small risk of account restrictions, and a WhatsApp update can break the connection for a while. Nod only messages you. A separate bot number keeps your own chats safe. Check the WhatsApp terms before you connect.
 
-Replies keep their bold text, lists, links, quotes, and code. A table arrives as one short labelled list per row. On Telegram, names of `.md`, `.py`, `.sh`, `.java`, `.zip` and `.mov` files show as code, so they don't open as web links. On WhatsApp, a literal `*`, `_` or `~` pair shows as code, so it doesn't turn into formatting. A long reply arrives as several messages. If a file doesn't arrive, open Nod to get it. When the model can't write a required notice, even on a second try, that channel message stays blocked and isn't retried later.
+Replies keep their bold text, lists, links, quotes, and code. On Telegram and WhatsApp, a table arrives as one short labelled list per row. On Telegram, names of `.md`, `.py`, `.sh`, `.java`, `.zip`, and `.mov` files show as code, so they don't open as web links. On WhatsApp, a literal `*`, `_`, or `~` pair shows as code, so it doesn't turn into formatting. A long Telegram or WhatsApp reply arrives as several messages. Email replies arrive as `multipart/alternative` messages with plain text and clean light and dark HTML, keeping headings, lists, links, tables, quotes, and code. If a file doesn't arrive, open Nod to get it. When the model can't write a required notice, even on a second try, that channel message stays blocked and isn't retried later.
 
 ## Set up a channel
 
-Open **Channels** in the sidebar, then select **Connect** on Telegram or WhatsApp. Nod checks your details before it saves them, and keeps them encrypted, outside the chat.
+Open **Channels** in the sidebar, then select **Connect** on Telegram, WhatsApp, or Email. Nod checks your details before it saves them, and keeps them encrypted, outside the chat.
 
 If Telegram or the WhatsApp Cloud API rejects setup, Nod shows the service's HTTP status and reason. If Nod can't reach the service, it says so, and names the network error when it recognizes one, such as `ECONNREFUSED` or a timeout after 15 seconds. Submitted tokens and secrets are replaced with `[redacted]`. If webhook registration fails after setup was saved, the error also states that message delivery is unconfirmed.
 
@@ -96,12 +96,84 @@ Cloud API mode needs a [self-hosted server](/deploy/self-host/) with public HTTP
 </details>
 
 </TabItem>
+<TabItem label="Email">
+
+Connect a dedicated email mailbox for Nod over IMAP and SMTP. Use a mailbox set aside for Nod, not your personal inbox.
+
+<Steps>
+
+1. Under **Inbound mailbox (IMAP)**, enter the dedicated **Mailbox address**, **IMAP host**, **Port**, **Security** (`TLS`, `STARTTLS`, or `None`), **Username**, and **Password**. Open **Advanced options** to change the **Mailbox folder** (default `INBOX`) or **Max outbound attachment size (MB)** (1 to 100 MB, default 20 MB).
+2. Under **Outbound sending (SMTP)**, choose **Send through the same mail server** or **Use a separate SMTP relay**.
+3. Under **Who can email Nod**, enter **Your email address**. Open **Add more senders or change sender policy** to add more owner addresses or configure **Other senders**.
+4. Select **Verify & connect**. Nod tests both the IMAP and SMTP connections before saving your settings encrypted.
+
+</Steps>
+
+### Zero-persistence mailbox
+
+Nod treats the mailbox as transient transport, not long-term storage. After an accepted email is saved in Nod's database, Nod removes it from the mailbox with RFC 4315 `UID EXPUNGE` so only that message is removed.
+
+If your IMAP server does not advertise `UIDPLUS`, Nod never issues a mailbox-wide `EXPUNGE`. Instead, it marks only that accepted message as `\Deleted` and `\Seen`, leaves unrelated messages untouched, and shows a note in **Manage Email**.
+
+Rejected, spoofed, bounced, or blocked emails are never deleted from the mailbox. Nod tracks `UIDVALIDITY` and the last processed UID in ascending order, so rejected mail is skipped on later polls instead of looping. If the mailbox's `UIDVALIDITY` rolls over, Nod resets its cursor to scan again and expunges already-committed messages without starting duplicate turns. If a temporary error happens before the database commits, Nod neither deletes the message nor advances its cursor, and retries on the next poll or reconnect.
+
+### Separate SMTP relay and Sent folder behavior
+
+Choose how Nod sends replies under **Outbound sending (SMTP)**:
+
+- **Send through the same mail server** reuses your IMAP host and login over SMTP (default port 587 with `STARTTLS`). Open **Customize SMTP port or From name** to change the **SMTP port**, **Security**, or **From display name**.
+- **Use a separate SMTP relay** sends replies through another server or a local LAN relay. Turn off **Relay requires authentication** for trusted local relays that do not use a username and password. You can set a custom **From display name** and **From address**. When **From address** differs from your inbound **Mailbox address**, Nod automatically sets `Reply-To` back to the inbound mailbox so your replies return to the thread. Select **Edit** beside `Reply-To` to override it.
+
+Nod never runs IMAP `APPEND` to a `Sent` folder. Some mail providers, such as Gmail, iCloud, Fastmail, and Outlook/Exchange, automatically save server-side copies of SMTP submissions into `Sent`. If you want strict zero-`Sent` accumulation, use a dedicated transactional SMTP relay or a mail server such as Postfix or Mailcow that does not auto-copy submitted mail.
+
+### Owner addresses and other senders
+
+Nod separates authenticated owner chat from external mail:
+
+- **Your email addresses** (exact email addresses only, no domain rules) get authenticated two-way chat with Nod. Mail from these addresses counts as your words, can approve actions, and receives email replies from Nod. Nod matches owner addresses exactly, so add any plus-address alias you send from (such as `you+work@example.com`) explicitly.
+- **Other senders** arrive strictly as untrusted external email. They never count as your words, never approve actions, and never receive automatic external replies from Nod. Instead, Nod notifies you in the Nod app and in your last-used chat channel (or at your primary owner email address if you haven't written from Telegram or WhatsApp). Nod never sends `Reply-All`, CC, or BCC to external recipients.
+
+Under **Other senders**, choose between two modes:
+
+- **Allowlist** (default, fail-closed): only listed senders can reach Nod. All other non-owner senders are rejected.
+- **Denylist** (opt-in): anyone except blocked senders can reach Nod as untrusted mail.
+
+Both lists accept exact email addresses and `@domain.com` rules (wildcards are not supported). Nod persists your allowlist and denylist separately, so switching modes never leaks entries between lists. Use **Test an address** to check how Nod classifies any address before saving.
+
+To change owner addresses or sender rules later without re-entering mail passwords, open **Manage Email** and select **Edit senders**. Changes apply right away. Open **Mail servers** to edit IMAP or SMTP settings; saved passwords are kept unless you change the host or username.
+
+### Sender authentication and loop protection
+
+Before accepting any email, Nod checks RFC 8601 `Authentication-Results` headers added at the receiving server boundary (before any earlier `Received` hop) against the single parsed `From` address. Mail passes when one of these aligned checks passes:
+
+- `dmarc=pass` with `header.from` absent or matching the `From` domain.
+- `dkim=pass` with `header.d` or `header.i` aligned with the `From` domain and no `dmarc=fail`.
+- `spf=pass` with `smtp.mailfrom` aligned with the `From` domain and no `dmarc=fail` or `dkim=fail`.
+- `auth=pass` with `smtp.auth` matching the normalized `From` address on same-server MSA submission and no `dmarc=fail`.
+
+If `EMAIL_TRUSTED_AUTHSERV_ID` is configured, Nod also requires the header's `authserv-id` to match it. Unauthenticated or misaligned emails fail closed and never enter your owner path. For isolated local mail relays that do not write `Authentication-Results` headers, a server operator can set `EMAIL_ALLOW_UNAUTHENTICATED_LOCAL=true` in [Configuration](/deploy/configuration/#channels).
+
+Nod also rejects messages with multiple `From` addresses, bounces (`Return-Path: <>`), `Auto-Submitted` headers, bulk or mailing-list traffic (`Precedence: bulk`, `junk`, or `list`), and echoes of its own outbound message IDs. External senders are capped by both per-sender and mailbox-wide rate limits before Nod downloads message bodies. Inbound messages larger than 55 MB are rejected from IMAP metadata before download.
+
+### Threading, subjects, forwards, and formatting
+
+Nod threads replies using RFC 5322 `Message-ID`, `In-Reply-To`, `References`, and normalized `Re:` subjects. Messages Nod starts on its own, such as scheduled updates or notifications, start fresh threads with their own subjects.
+
+If you address a message to a plus-addressed variant of Nod's mailbox (such as `nod+invoices@example.com`), Nod passes the `+tag` as untrusted context for that turn. Quoted text from earlier replies is stripped from your message. Forwarded email sections are preserved and passed to Nod strictly as untrusted content, never as your own words or authorization evidence.
+
+Outbound replies use `multipart/alternative` with both plain text and clean light and dark HTML. Screenshots and images can appear inline via `cid:` attachments alongside standard file attachments. If an attachment exceeds **Max outbound attachment size (MB)**, the reply text still arrives and notes that the oversized file stayed in Nod.
+
+### Live status and recent rejections
+
+The Email card on **Channels** and the **Manage Email** panel show when the last email arrived and a privacy-safe summary of recent rejections by fixed reason (such as sender auth failed, not on allowlist, or rate limited). Neither displays email addresses, subjects, or message content. Select **Disconnect** in **Manage Email** to stop checking the mailbox and remove the saved credentials.
+
+</TabItem>
 </Tabs>
 
 <details>
 <summary>Configure channels in .env instead</summary>
 
-On a source install or self-hosted server, set the `TELEGRAM_*` or `WHATSAPP_*` values in [Configuration](/deploy/configuration/#channels), then [apply the configuration](/deploy/configuration/#apply-configuration-changes). Any nonempty value makes that channel server-managed. The **Channels** page cannot edit or remove its configuration, and Telegram pairing is unavailable. A managed WhatsApp QR connection still lets you scan or renew its QR code.
+On a source install or self-hosted server, set the `TELEGRAM_*`, `WHATSAPP_*`, or `EMAIL_*` values in [Configuration](/deploy/configuration/#channels), then [apply the configuration](/deploy/configuration/#apply-configuration-changes). Any nonempty value makes that channel server-managed. The **Channels** page cannot edit or remove its configuration, and Telegram pairing is unavailable. A managed WhatsApp QR connection still lets you scan or renew its QR code.
 
 To configure and pair the channel in the app, clear all its environment variables and apply the configuration again. This restores any configuration previously saved through **Channels**.
 
@@ -115,7 +187,7 @@ A sticker is a conversation message, not a request to review a file. Static and 
 
 A file message sent before model setup gets a setup notice without a media download or transcription. If a chat model is connected but speech is not set up, Nod directs you to **Settings → Voice & audio** to connect a voice service or download free voices.
 
-With Telegram or the WhatsApp QR connection, send an image, document, video or audio file with your message. Captions stay with the file. Reply directly to a task message or its file to continue that task. A reply to a pending question goes to the session that asked it.
+With Telegram, the WhatsApp QR connection, or Email, send an image, document, video, or audio file with your message. Captions and email text stay with the file. Reply directly to a task message or its file to continue that task. A reply to a pending question goes to the session that asked it.
 
 You can send a photo or file without a caption. Nod uses its content and the conversation to respond, and can ask what you want when that is unclear. It does not add a request to review the file. PNG, JPEG and WebP images reach the selected model directly when it accepts images, within the runtime's [image limits](/how-it-works/agent-runtime/#keeping-the-context-small). If that model cannot read images, Nod looks for an image model in its connected service, then in your other connected services. That model receives the images and your current request. It sends a description to the selected chat model. The chat selection stays the same. If no image model is available, the files stay in the workspace and Nod can explain the missing capability. Other files remain in the workspace for file tools.
 
@@ -125,7 +197,7 @@ Shared contacts show a contact card with the name, organization, title, phone nu
 
 A `.vcf` reply can arrive as a native contact. Telegram supports one native card with a vCard of at most 2048 bytes; larger or grouped cards arrive as a file. A valid `location.json` reply can arrive as a native location. The [Telegram API](https://core.telegram.org/bots/api#sendcontact) defines its native contact limit.
 
-A message usually has one file. An animated Telegram sticker can include its original file and a model-only image preview. Album files arrive as separate messages and are not combined. The shared intake has a safety cap of ten files and 50 MB, and current adapters attach at most an original sticker and its preview. TGS previews accept Telegram's 64 KiB compressed limit, at most 4 MB after decompression, and a bounded vector structure. Telegram's hosted file API limits each incoming file to 20 MB. A voice message has a 25 MB limit. Nod checks the sender before it downloads a file. Files belong to your shared conversation workspace.
+A message usually has one file on Telegram or WhatsApp, while an email can include multiple attachments. An animated Telegram sticker can include its original file and a model-only image preview. Album files arrive as separate messages and are not combined. The shared intake has a safety cap of 10 files and 50 MB total decoded attachments, and Email also rejects raw inbound messages larger than 55 MB before download. TGS previews accept Telegram's 64 KiB compressed limit, at most 4 MB after decompression, and a bounded vector structure. Telegram's hosted file API limits each incoming file to 20 MB. A voice message has a 25 MB limit. Nod checks the sender before it downloads a file. Files belong to your shared conversation workspace.
 
 Nod prepares at most four file messages at a time. If the channel is busy, send the message again after the current files finish. A caption and its transcript must fit within 100,000 characters. A failed save removes files that have no saved record.
 
@@ -139,7 +211,7 @@ When Nod drafts a bug report, reply "send" to share its summary. A diagnostic re
 
 Ask Nod for a voice reply to get the answer as audio. Free local voices are encoded as mono OGG/Opus, so they arrive as a voice note on both Telegram and the WhatsApp QR connection. On Telegram, OpenAI, OpenRouter and ElevenLabs voices also arrive as voice notes, and other supported audio formats arrive as audio messages. On the WhatsApp QR connection, OpenAI and free local voices arrive as a voice note, OpenRouter or ElevenLabs voices arrive as an audio message, and other audio formats arrive as a file you can open. Choose a voice in **Settings → Voice & audio**, using a connected OpenAI, OpenRouter or ElevenLabs account, or downloaded free voices. `TTS_MODEL` and `TTS_VOICE` set the default OpenAI speech model and voice. Speech calls have usage records. Voice replies stop at the monthly spending limit; transcribing your own voice message doesn't, so you can still ask Nod to change the limit by voice. OpenRouter reports the transcription cost. Where OpenAI returns supported usage, Nod calculates an API-price estimate. A speech response without a known price shows **No price** in Usage.
 
-Nod sends files up to 50 MB each. Large, unavailable or refused files stay available in Nod, and the reply text still arrives. When Telegram refuses a file, the notice includes Telegram's reason. Long replies are split into messages. Nod shows typing status while work runs.
+On Telegram and the WhatsApp QR connection, Nod sends files up to 50 MB each. On Email, Nod sends attachments up to your configured **Max outbound attachment size (MB)** limit (1 to 100 MB, default 20 MB), including inline `cid:` screenshots. Large, unavailable, or refused files stay available in Nod, and the reply text still arrives. When Telegram refuses a file, the notice includes Telegram's reason. Long Telegram and WhatsApp replies are split into messages. Telegram and WhatsApp show typing status while work runs.
 
 For a short reply with one image, video or document, the reply text is its caption. Longer replies, voice replies and replies with several files send the text in a separate message. A follow-up notice names the files that stayed in Nod or whose delivery Nod could not confirm.
 
@@ -153,9 +225,9 @@ Nod checks WhatsApp's current web version each time it connects. If WhatsApp tur
 
 Nod tells WhatsApp it's idle after each reply and when it connects, so it doesn't keep your account marked as online.
 
-Each connected channel shows when your last message from it reached Nod, or that none has yet. If you write and that line doesn't change, Nod isn't receiving your messages: check that you write from the linked account or chat. Nod can read the same line when you ask whether a chat app works.
+Each connected channel shows when your last message from it reached Nod, or that none has yet. On Email, this line also shows a privacy-safe count of recent rejections by fixed reason, without sender addresses or message content. If you write and that line doesn't change, Nod isn't receiving your messages: check that you write from the linked account, chat, or authenticated owner email address. Nod can read the same line when you ask whether a channel works.
 
-If messages stop, open **Channels** and select **Reconnect** for Telegram or WhatsApp. Nod restarts message delivery with the saved settings. It keeps your paired Telegram account and saved WhatsApp device keys. A saved Telegram webhook is registered again. Telegram polling errors show the service's status and reason on this page.
+If messages stop, open **Channels** and select **Reconnect** for Telegram, WhatsApp, or Email. Nod restarts message delivery with the saved settings. It keeps your paired Telegram account, saved WhatsApp device keys, and saved Email credentials and sender rules. A saved Telegram webhook is registered again. Telegram polling and Email connection errors show the service's status and reason on this page.
 
 **Reconnect** also works for server-managed channels. Their settings still come from the server environment. For WhatsApp, the connection panel opens after reconnecting. If WhatsApp has signed out the device, select **Start again** and scan a new code.
 
@@ -165,7 +237,7 @@ The Channels page checks status every five seconds while visible. During Telegra
 
 ## Answer approval questions
 
-In Telegram, tap one of the two buttons below a new approval question: the action or the refusal, in the question's language. If the question appears without buttons, reply directly to it with yes or no. If it spans more than one message, reply to one of them, including the reply guidance. In WhatsApp, reply directly to the question. See [how approvals work](/trust/approvals/).
+In Telegram, tap one of the two buttons below a new approval question: the action or the refusal, in the question's language. If the question appears without buttons, reply directly to it with yes or no. If it spans more than one message, reply to one of them, including the reply guidance. In WhatsApp, reply directly to the question. In Email, reply directly to the approval email from one of your authenticated owner email addresses with yes or no. Non-owner, spoofed, or unauthenticated emails cannot approve actions. See [how approvals work](/trust/approvals/).
 
 The buttons disappear once your answer is recorded. The same happens to answer buttons under a question, which are numbered in the order of its choices, with a long choice shortened to fit. If you tap a button after the approval was answered elsewhere, Telegram says so and removes the buttons. If the approval expired, for example because a later scheduled run replaced the one that asked, Telegram says it expired and removes the buttons. The expired approval never runs. If you still want it, ask Nod again.
 
@@ -173,12 +245,12 @@ Approval buttons work automatically in Telegram polling mode. If you set up a Te
 
 ## Private steps happen in the Nod app
 
-Passwords, saved logins, app sign-ins and payment approvals never go through a chat app. When a task started on Telegram or WhatsApp needs one, Nod asks you to open Nod. Finish the step there, and the task carries on and replies in the chat app.
+Passwords, saved logins, app sign-ins, and payment approvals never go through a chat app or email. When a task started on Telegram, WhatsApp, or Email needs one, Nod asks you to open Nod. Finish the step there, and the task carries on and replies in the channel.
 
 ```mermaid
 sequenceDiagram
   actor You
-  participant Chat as Telegram or WhatsApp
+  participant Chat as Telegram, WhatsApp, or Email
   participant App as Nod app
   participant Nod
   You->>Chat: Book the table with my saved login
@@ -189,15 +261,16 @@ sequenceDiagram
   Nod-->>Chat: The result
 ```
 
-When Nod needs you to sign in to a website or enter a code, because no saved login or authenticator key covers it, Nod shows you the page in [Nod's browser](/use/browser/) in the Nod app, because chat apps can't show the page. Sign in there and select **Return to Nod**. Card security codes also work only in the Nod app. See [Vault](/trust/vault/) and [Payments](/trust/payments/).
+When Nod needs you to sign in to a website or enter a code, because no saved login or authenticator key covers it, Nod shows you the page in [Nod's browser](/use/browser/) in the Nod app, because chat apps and email can't show the page. Sign in there and select **Return to Nod**. Card security codes also work only in the Nod app. See [Vault](/trust/vault/) and [Payments](/trust/payments/).
 
 ## While Nod works
 
-While Nod works on something you asked for in this chat, including a task it started for you, you see **typing…**.
+While Nod works on something you asked for on Telegram or WhatsApp, including a task it started for you, you see **typing…**.
 
 - **Telegram** adds a quoted progress section when a task's first message or chat's opening message arrives as one short text message. Named steps use your conversation language. Without a named step, a running labeled tool appears as **Using Gmail**, **Using Slack**, or **Using local files**. The same fallback applies to other apps, websites, and MCP servers. Known tools without a label, such as code and commands, appear by their kind of work, such as **Running code**. A web search appears as **Searching** and its first query, or **Searching the web** without one, and a page read as **Reading** and its site. These fallbacks, and the note shown while Nod retries a failed model request, are in English. The section updates quietly in place and disappears when work stops. The answer arrives separately. You can keep typing and sending messages, or reply to the first message to correct the task. Long or split messages, attachments, visual cards, files and private sign-in or payment links keep typing status only.
 - **WhatsApp** shows **typing…** while connected, except in **Message yourself**, where WhatsApp doesn't show it. The Meta Cloud API also marks your latest message as read and stops typing after its 24-hour reply window closes. The QR connection has no reply window.
-- **A message you send while Nod works** gets a 👀 reaction in both apps until Nod reads it, so you know it's queued. Nod leaves its own reaction to that message alone.
+- **Email** sends no typing indicator or progress updates. Nod sends one email per reply, milestone, or question so your inbox does not fill with status chatter.
+- **A message you send while Nod works** gets a 👀 reaction in Telegram and WhatsApp until Nod reads it, so you know it's queued. Nod leaves its own reaction to that message alone.
 
 Typing stays on through slow steps without extra messages. Work Nod starts on its own, such as a reply your notification rule asks for, shows no typing.
 
@@ -205,7 +278,7 @@ Nod still sends real messages for its opening line, useful milestones or partial
 
 ## Reactions
 
-Reactions work both ways, as they do in the [Nod app](/use/chat/#react-to-messages).
+Reactions work both ways on Telegram and WhatsApp, as they do in the [Nod app](/use/chat/#react-to-messages). Email does not use message reactions.
 
 - **Nod's reactions.** Nod sometimes reacts to your message with an emoji, such as ❤️ when you thank it or 🎉 for good news. A reaction comes on top of Nod's reply, never instead of it. On Telegram, Nod uses only Telegram's standard reactions.
 - **Your reactions.** React to any Nod message, and Nod saves the reaction for Nod to interpret as a response to that message. A 👍 or 👎 on an action confirmation confirms or declines that exact action. Other reactions can answer questions; Nod asks for confirmation before acting outside chat. Your reactions also show on the original message in the Nod app, including reactions to later parts of a long reply, without adding another chat bubble. Removing a reaction does not undo a response or action already sent.
@@ -223,9 +296,9 @@ These commands prepare a report without starting a task. Your selected model wri
 | `/usage`  | This month's spending and app actions, with a PDF statement |
 | `/memory` | A short summary of what Nod remembers, with the full export |
 
-Telegram and the WhatsApp QR connection receive the PDF and export as documents. With the WhatsApp Cloud API, open Nod to get them.
+Telegram, the WhatsApp QR connection, and Email receive the PDF and export as file attachments (on Email, subject to your configured outbound attachment size limit). With the WhatsApp Cloud API, open Nod to get them.
 
-Both channels have task controls. `/tasks` lists open tasks, with one message per task. Reply to a task message with `/status` to see its goal, steps and state, or `/stop` to stop only that task. `/stop` without a reply stops all active work and closes open tasks. Progress, questions and results stay linked to the same task. See [Track tasks](/use/tasks/#telegram-and-whatsapp-without-a-task-page).
+Telegram, WhatsApp, and authenticated owner emails all support task controls. `/tasks` lists open tasks, with one message per task. Reply to a task message or task email with `/status` to see its goal, steps, and state, or `/stop` to stop only that task. `/stop` without a reply stops all active work and closes open tasks. Progress, questions, and results stay linked to the same task. See [Track tasks](/use/tasks/#telegram-and-whatsapp-without-a-task-page).
 
 ## Related resources
 
