@@ -65,7 +65,7 @@ const providers = [
   {
     id: 'email' as const,
     name: 'Email',
-    description: 'Chat with Nod by email and receive mail from approved senders.',
+    description: 'Chat with Nod by email and allow approved senders.',
   },
 ];
 const channelStatus = {

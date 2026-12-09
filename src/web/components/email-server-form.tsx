@@ -446,6 +446,7 @@ export function EmailServerForm({
           </Field>
           <Field label="Security">
             <Select
+              className="input"
               options={emailSecurityOptions}
               value={imapSecurity}
               disabled={busy}
@@ -597,6 +598,7 @@ export function EmailServerForm({
                 </Field>
                 <Field label="Security">
                   <Select
+                    className="input"
                     options={emailSecurityOptions}
                     value={smtpSecurity}
                     disabled={busy}
@@ -649,6 +651,7 @@ export function EmailServerForm({
               </Field>
               <Field label="Security">
                 <Select
+                  className="input"
                   options={emailSecurityOptions}
                   value={smtpSecurity}
                   disabled={busy}

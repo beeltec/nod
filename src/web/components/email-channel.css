@@ -1,4 +1,4 @@
-.email-dialog {
+.dialog-content.email-dialog {
   width: min(540px, calc(100vw - 32px));
 }
 
@@ -62,12 +62,14 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 88px 136px;
   gap: 12px;
+  align-items: start;
 }
 
 .email-field-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  align-items: start;
 }
 
 .email-disclosure-trigger {
@@ -97,14 +99,18 @@
   transform: rotate(90deg);
 }
 
+.email-disclosure-trigger > span:not(.email-disclosure-meta) {
+  flex: 1;
+  min-width: 0;
+}
+
 .email-disclosure-meta {
+  flex-shrink: 0;
   margin-left: auto;
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 400;
   color: var(--muted-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -305,13 +311,18 @@
   text-align: left;
 }
 
-.email-policy-mode:hover:not([data-disabled]) {
+.email-policy-mode:hover:not([data-disabled]):not([data-pressed]) {
   background: var(--control-hover);
 }
 
 .email-policy-mode[data-pressed] {
   border-color: var(--accent-border);
   background: var(--accent-soft);
+}
+
+.email-policy-mode[data-pressed] .email-policy-badge[data-tone='owner'] {
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
 }
 
 .email-policy-mode:focus-visible {
