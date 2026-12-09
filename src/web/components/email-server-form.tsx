@@ -85,10 +85,6 @@ export function EmailServerForm({
   const [imapPassword, setImapPassword] = useState('');
   const [imapFolder, setImapFolder] = useState(initial?.imapFolder ?? 'INBOX');
   const [maxOutboundMb, setMaxOutboundMb] = useState(String(initial?.maxOutboundMb ?? 20));
-  const [trustedAuthservId, setTrustedAuthservId] = useState(initial?.trustedAuthservId ?? '');
-  const [allowUnauthenticatedLocal, setAllowUnauthenticatedLocal] = useState(
-    Boolean(initial?.allowUnauthenticatedLocal),
-  );
 
   const [smtpSeparate, setSmtpSeparate] = useState(Boolean(initial?.smtpSeparate));
   const [smtpHost, setSmtpHost] = useState(initial?.smtpSeparate ? initial.smtpHost : '');
@@ -166,8 +162,6 @@ export function EmailServerForm({
     imapPassword.length > 0 ||
     (imapFolder.trim() || 'INBOX') !== initial.imapFolder ||
     maxOutboundMb.trim() !== String(initial.maxOutboundMb) ||
-    trustedAuthservId.trim() !== (initial.trustedAuthservId ?? '') ||
-    allowUnauthenticatedLocal !== Boolean(initial.allowUnauthenticatedLocal) ||
     smtpSeparate !== initial.smtpSeparate ||
     smtpPort.trim() !== String(initial.smtpPort) ||
     smtpSecurity !== initial.smtpSecurity ||
@@ -205,15 +199,18 @@ export function EmailServerForm({
 
   function handlePolicyToggle(open: boolean) {
     if (open) {
-      const normalized = normalizeEmailAddress(primaryOwner);
-      if (normalized && !policyDraft.ownerEmails.includes(normalized)) {
-        setPolicyDraft((current) => ({
-          ...current,
-          ownerEmails: [normalized, ...current.ownerEmails],
-        }));
-      }
+      const trimmed = primaryOwner.trim();
+      const normalized = normalizeEmailAddress(trimmed);
+      setPolicyDraft((current) => {
+        const rest = current.ownerEmails.slice(1).filter((item) => item !== normalized);
+        if (normalized) return { ...current, ownerEmails: [normalized, ...rest] };
+        if (!trimmed) return { ...current, ownerEmails: rest };
+        return current;
+      });
     } else if (policyDraft.ownerEmails.length > 0) {
       setPrimaryOwner(policyDraft.ownerEmails[0]!);
+    } else {
+      setPrimaryOwner('');
     }
     setPolicyOpen(open);
   }
@@ -372,8 +369,8 @@ export function EmailServerForm({
       senderMode,
       allowlist,
       denylist,
-      ...(trustedAuthservId.trim() ? { trustedAuthservId: trustedAuthservId.trim() } : {}),
-      ...(allowUnauthenticatedLocal ? { allowUnauthenticatedLocal: true } : {}),
+      ...(initial?.trustedAuthservId ? { trustedAuthservId: initial.trustedAuthservId } : {}),
+      ...(initial?.allowUnauthenticatedLocal ? { allowUnauthenticatedLocal: true } : {}),
     };
 
     setVerifying(true);
@@ -532,36 +529,6 @@ export function EmailServerForm({
                   }}
                 />
               </Field>
-            </div>
-            <Field
-              label="Trusted auth server"
-              hint="Optional Authentication-Results server ID to trust for sender checks."
-            >
-              <Input
-                spellCheck={false}
-                placeholder="mx.example.com"
-                value={trustedAuthservId}
-                disabled={busy}
-                onChange={(event) => {
-                  setTrustedAuthservId(event.target.value);
-                  setFormError('');
-                }}
-              />
-            </Field>
-            <div className="email-switch-row">
-              <div className="email-switch-copy">
-                <span className="field-label">Allow unauthenticated local mail</span>
-                <small>For local or LAN mail servers without SPF or DKIM headers.</small>
-              </div>
-              <Switch
-                checked={allowUnauthenticatedLocal}
-                disabled={busy}
-                aria-label="Allow unauthenticated local mail"
-                onCheckedChange={(checked) => {
-                  setAllowUnauthenticatedLocal(checked);
-                  setFormError('');
-                }}
-              />
             </div>
           </Collapsible.Panel>
         </Collapsible.Root>
