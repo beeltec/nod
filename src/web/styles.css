@@ -508,6 +508,10 @@ input[type='range']:disabled {
 .messages > :not(.thinking:not([hidden])) + .task-line {
   margin-top: auto;
 }
+.messages > .thinking:not([hidden]):last-child,
+.messages > .task-line:last-child {
+  margin-bottom: -16px;
+}
 .message {
   display: flex;
   gap: 12px;
