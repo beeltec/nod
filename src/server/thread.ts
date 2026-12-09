@@ -53,7 +53,7 @@ import {
   replyFileReferences,
   type ArtifactService,
 } from './artifacts.ts';
-import type { SpeechService } from './speech.ts';
+import { SpeechLanguageError, type SpeechService } from './speech.ts';
 import type { GeneratedAudio } from '../ports/speech.ts';
 import type { PreviewImage } from '../ports/link-preview.ts';
 import type { Artifact, MessageReaction, SpeechReplyMode } from '../shared/contracts.ts';
@@ -3390,7 +3390,8 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         }
       } catch (error) {
         signal.throwIfAborted();
-        logFailure('speech_reply_failed', error, { threadId, turnId });
+        if (!(error instanceof SpeechLanguageError))
+          logFailure('speech_reply_failed', error, { threadId, turnId });
       }
     }
     const questionCleanup: Array<() => Promise<void>> = [];
