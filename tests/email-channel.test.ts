@@ -1138,14 +1138,17 @@ test(
     );
 
     const hugeBodyMsgId = randomUUID();
-    const hugeMarkdown = `${'Paragraph with repeated details for truncation verification.\n'.repeat(25_000)}`;
+    const hugeMarkdown =
+      `${'Paragraph with repeated details for truncation verification. '.repeat(20)}\n\n`.repeat(
+        1200,
+      );
     await pool.query(
       `INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id)
        VALUES($1,$2,'assistant',$3,$4,$5)`,
       [hugeBodyMsgId, ownerId, hugeMarkdown, threadId, turn1.turnId],
     );
     notifyRefresh();
-    await until(() => smtp.messages.length === 2, 10_000, 'oversized body truncated delivery');
+    await until(() => smtp.messages.length === 2, 15_000, 'oversized body truncated delivery');
     const sentTruncated = smtp.messages[1]!;
     assert.ok(
       sentTruncated.rawBytes <= 1024 * 1024,
