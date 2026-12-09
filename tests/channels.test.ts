@@ -898,6 +898,7 @@ test(
             await transport.poll!(
               async (message) => {
                 collected.push(message);
+                return 'committed';
               },
               undefined,
               async (reaction) => {
@@ -975,6 +976,7 @@ test(
             });
             await transport.poll!(async (message) => {
               collected.push(message);
+              return 'committed';
             });
             await assert.rejects(collected.at(-1)!.attachments![0].read(), /address/);
             assert.equal(downloads, 3);
@@ -1022,6 +1024,7 @@ test(
             });
             await transport.poll!(async (message) => {
               collected.push(message);
+              return 'committed';
             });
             const shared = collected.slice(-3);
             assert.equal(
@@ -1318,6 +1321,7 @@ test(
             });
             await transport.poll!(async (message) => {
               collected.push(message);
+              return 'committed';
             });
             assert.equal(collected.length, beforeEcho);
             const beforeDisconnect = sockets.length;
@@ -1703,6 +1707,7 @@ test('WhatsApp accepts the linked phone by a confirmed private ID when mapping l
   const accepted: InboundMessage[] = [];
   const accept = async (message: InboundMessage) => {
     accepted.push(message);
+    return 'committed' as const;
   };
   upsert('before-mapping', lid);
   await transport.poll!(accept);

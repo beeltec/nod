@@ -647,7 +647,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         `SELECT o.message_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id
          JOIN messages m ON m.id=o.message_id AND m.owner_id=i.owner_id
          WHERE i.owner_id=$1 AND i.provider=$2 AND i.account_id=$3 AND i.sender_id=$4
-           AND i.thread_id=$5 AND i.sender_role='owner' AND NOT i.is_owner_anchor
+           AND i.thread_id=$5 AND i.sender_role='owner'
            AND $6=ANY(o.provider_message_ids) AND o.state='sent'
          UNION ALL
          SELECT message_id FROM channel_inbox WHERE owner_id=$1 AND provider=$2 AND account_id=$3

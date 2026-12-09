@@ -120,7 +120,7 @@ export interface MessagingTransport {
   cancelPairing?(pairingId: string, restart?: boolean): Promise<boolean>;
   unlink?(): Promise<void>;
   poll?(
-    accept: (message: InboundMessage) => Promise<InboundAcceptResult | void>,
+    accept: (message: InboundMessage) => Promise<InboundAcceptResult>,
     pair?: (request: ChannelPairingRequest) => Promise<void>,
     react?: (reaction: InboundReaction) => Promise<void>,
     approve?: (approval: InboundApproval) => Promise<void>,

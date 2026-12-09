@@ -1268,6 +1268,7 @@ test(
         assert.equal(message.senderId, '123');
         assert.equal(message.text, 'Fixture polling request');
         accepted++;
+        return 'committed';
       });
       assert.equal(accepted, 1);
       await waitFor(() => offsets.length === 2 && Boolean(waiting));
@@ -1285,6 +1286,7 @@ test(
       await stale;
       await transport.poll!(async () => {
         accepted++;
+        return 'committed';
       });
       assert.equal(accepted, 2);
       await waitFor(() => offsets.length === 5 && Boolean(waiting));
@@ -1295,7 +1297,7 @@ test(
       release();
       await failed;
       await assert.rejects(
-        transport.poll!(async () => {}),
+        transport.poll!(async () => 'committed'),
         (error: Error) => {
           assert.match(
             error.message,
