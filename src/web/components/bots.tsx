@@ -1323,8 +1323,16 @@ export function PanelProvider({
       event.preventDefault();
       setView({ kind: 'schedules' });
     };
+    const openSchedule = (event: Event) => {
+      const id = (event as CustomEvent<{ scheduleId?: unknown }>).detail?.scheduleId;
+      if (typeof id === 'string') setView({ kind: 'schedule', id });
+    };
     document.addEventListener('click', openSchedules, true);
-    return () => document.removeEventListener('click', openSchedules, true);
+    window.addEventListener('nod:open-schedule', openSchedule);
+    return () => {
+      document.removeEventListener('click', openSchedules, true);
+      window.removeEventListener('nod:open-schedule', openSchedule);
+    };
   }, [available]);
   return (
     <PanelContext.Provider value={{ shown, toggle, needs, running: work.open.length - needs }}>

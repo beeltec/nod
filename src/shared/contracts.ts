@@ -62,6 +62,7 @@ export interface Message {
   cardChoice?: true;
   retryable?: boolean;
   work?: { kind: 'task' | 'schedule'; id: string; title: string; turnId?: string };
+  scheduleId?: string;
   botId?: string | null;
 }
 export type ApprovalState = 'pending' | 'working' | 'done' | 'declined' | 'expired' | 'uncertain';

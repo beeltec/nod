@@ -234,12 +234,14 @@ export const MessageText = memo(function MessageText({
   handoff,
   handoffPaused,
   handoffTurnId,
+  scheduleButton,
 }: {
   text: string;
   connectedAppIds?: ReadonlySet<string>;
   handoff?: boolean;
   handoffPaused?: boolean;
   handoffTurnId?: string;
+  scheduleButton?: boolean;
 }) {
   const content = useRef<HTMLDivElement>(null);
   const [kept, setKept] = useState(false);
@@ -285,7 +287,7 @@ export const MessageText = memo(function MessageText({
                 return <strong className="setup-phrase">{bare ? setup.label : children}</strong>;
               }
               if (link.kind === 'navigation' && link.href === '/tasks')
-                return (
+                return scheduleButton ? null : (
                   <a href="/tasks" className="message-schedule-link">
                     <CalendarClock size={14} aria-hidden="true" />
                     View schedule
@@ -1131,8 +1133,27 @@ export const MessageBubble = memo(function MessageBubble({
                     handoff={!streaming && handoff}
                     handoffPaused={handoffPaused}
                     handoffTurnId={message.turnId ?? undefined}
+                    scheduleButton={Boolean(message.scheduleId && !streaming)}
                   />
                 )
+              )}
+              {message.role === 'assistant' && !streaming && message.scheduleId && (
+                <div className="message-schedule-actions">
+                  <button
+                    type="button"
+                    className="message-schedule-link"
+                    onClick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent('nod:open-schedule', {
+                          detail: { scheduleId: message.scheduleId },
+                        }),
+                      )
+                    }
+                  >
+                    <CalendarClock size={14} aria-hidden="true" />
+                    View schedule
+                  </button>
+                </div>
               )}
               {message.role === 'assistant' &&
                 !streaming &&

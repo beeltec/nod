@@ -2050,3 +2050,14 @@ button.work-empty {
     background: color-mix(in srgb, var(--control) 70%, var(--foreground) 8%);
   }
 }
+.message-schedule-actions {
+  display: flex;
+  margin-top: 10px;
+}
+button.message-schedule-link {
+  border: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}

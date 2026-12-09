@@ -112,6 +112,11 @@ const messageFields = `m.id,m.role,m.text,m.bot_id AS "botId",CASE WHEN m.role='
      JOIN tasks k ON k.id=d.task_id AND k.owner_id=d.owner_id
      WHERE d.owner_id=m.owner_id AND d.message_id=m.id AND d.task_id IS NOT NULL AND d.task_revision>1
      ORDER BY d.created_at DESC,d.id DESC LIMIT 1) END AS "work",
+ CASE WHEN m.role='assistant' AND m.turn_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages n
+     WHERE n.owner_id=m.owner_id AND n.turn_id=m.turn_id AND n.role='assistant' AND (n.created_at,n.id)>(m.created_at,m.id))
+   THEN (SELECT s.id FROM turn_events e JOIN turns t ON t.id=e.turn_id AND t.owner_id=m.owner_id
+     JOIN schedules s ON s.owner_id=m.owner_id AND s.id::text=e.detail AND s.bot_id IS NOT DISTINCT FROM m.bot_id
+     WHERE e.turn_id=m.turn_id AND e.type='schedule_saved' ORDER BY e.created_at DESC LIMIT 1) END AS "scheduleId",
  CASE WHEN target.id IS NULL OR ${reactionReplySql('target')} THEN NULL ELSE COALESCE(
    CASE WHEN m.role='assistant' AND target.role='assistant' THEN (SELECT json_build_object('id',o.id,'role','user','text','','isQuote',false)
      FROM tasks k JOIN messages o ON o.owner_id=k.owner_id AND o.role='user' AND o.hidden_at IS NULL AND o.id=COALESCE(
@@ -180,9 +185,10 @@ type InteractionRow = {
 
 type MessageRow = Omit<
   Message,
-  'approval' | 'choiceAnswer' | 'cardAnswer' | 'cardChoice' | 'work' | 'interaction'
+  'approval' | 'choiceAnswer' | 'cardAnswer' | 'cardChoice' | 'work' | 'interaction' | 'scheduleId'
 > & {
   work?: Message['work'] | null;
+  scheduleId?: string | null;
   assistantReaction?: MessageReaction | null;
   approval?: ApprovalRow | null;
   choiceAnswer?: ChoiceAnswerRow | null;
@@ -207,6 +213,7 @@ function messageView(row: MessageRow): Message {
     cardChoice,
     retryable,
     work,
+    scheduleId,
     ...message
   } = row;
   const visual =
@@ -225,6 +232,7 @@ function messageView(row: MessageRow): Message {
       ? { answerChoices: choices.data, answerChoicesPending: answerChoicesPending === true }
       : {}),
     ...(answered ? { choiceAnswer: answered } : {}),
+    ...(typeof scheduleId === 'string' ? { scheduleId } : {}),
     ...(interaction
       ? {
           interaction: {

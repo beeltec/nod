@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { InstructionChange } from './owner-instructions.ts';
 import type { PoolClient } from 'pg';
@@ -47,6 +48,16 @@ const modelScopeInput = z
     use: z.enum(['light', 'same']).optional(),
   })
   .strict();
+
+async function savedSchedule<T>(saved: T, turnId?: string, client?: PoolClient) {
+  const id = (saved as { id?: unknown } | null)?.id;
+  if (!turnId || !client || typeof id !== 'string') return saved;
+  await client.query(
+    "INSERT INTO turn_events(id,turn_id,type,summary,detail) VALUES($1,$2,'schedule_saved','Schedule saved',$3)",
+    [randomUUID(), turnId, id],
+  );
+  return saved;
+}
 
 export function createPersonalService(dependencies: PersonalDependencies) {
   const { pool, ownerId, refresh } = dependencies;
@@ -295,17 +306,30 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     }
     if (action === 'schedule_record_observation')
       return schedules.recordObservation(provenance?.turnId ?? '', args, options?.client);
-    if (action === 'schedule_create') return schedules.create(args, provenance, options?.client);
+    if (action === 'schedule_create')
+      return savedSchedule(
+        await schedules.create(args, provenance, options?.client),
+        provenance?.turnId,
+        options?.client,
+      );
     if (action === 'schedule_update') {
       const { id, ...input } = args;
-      return schedules.update(String(id || ''), input, provenance, undefined, options?.client);
+      return savedSchedule(
+        await schedules.update(String(id || ''), input, provenance, undefined, options?.client),
+        provenance?.turnId,
+        options?.client,
+      );
     }
     if (action === 'schedule_pause' || action === 'schedule_cancel')
-      return schedules.update(
-        String(args.id || ''),
-        { enabled: false },
-        provenance,
-        undefined,
+      return savedSchedule(
+        await schedules.update(
+          String(args.id || ''),
+          { enabled: false },
+          provenance,
+          undefined,
+          options?.client,
+        ),
+        provenance?.turnId,
         options?.client,
       );
     if (action === 'memory_find') {
