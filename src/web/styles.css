@@ -504,12 +504,10 @@ input[type='range']:disabled {
 .conversation-scroll > .conversation-column > .messages {
   flex: 1 0 auto;
 }
-.messages > .thinking:not([hidden]),
-.messages > :not(.thinking:not([hidden])) + .task-line {
+.messages > .thinking:not([hidden]) {
   margin-top: auto;
 }
-.messages > .thinking:not([hidden]):last-child,
-.messages > .task-line:last-child {
+.messages > .thinking:not([hidden]):last-child {
   margin-bottom: -16px;
 }
 .message {

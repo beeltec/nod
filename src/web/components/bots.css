@@ -2059,3 +2059,17 @@ button.work-empty {
     background: var(--chat-sent);
   }
 }
+.chat-pill-work[data-needs] {
+  animation: chat-pill-needs 1.6s ease-in-out infinite;
+}
+@keyframes chat-pill-needs {
+  50% {
+    background: color-mix(in srgb, var(--accent-soft) 40%, var(--chat-sent));
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--chat-sent) 45%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-pill-work[data-needs] {
+    animation: none;
+  }
+}

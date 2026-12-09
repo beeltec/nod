@@ -693,7 +693,7 @@ export function ChatTop({
             <NodAvatar size="sm" />
           )}
           <span className="chat-pill-name">{bot?.name ?? 'Nod'}</span>
-          {!panel.shown && (panel.needs > 0 || panel.running > 0) && (
+          {(panel.needs > 0 || panel.running > 0) && (
             <span className="chat-pill-work" data-needs={panel.needs > 0 || undefined}>
               {panel.needs > 0 ? (
                 <>
@@ -1325,13 +1325,21 @@ export function PanelProvider({
       event.preventDefault();
       setView({ kind: 'schedules' });
     };
+    const openTask = (event: Event) => {
+      const id = (event as CustomEvent<{ taskId?: unknown }>).detail?.taskId;
+      if (typeof id !== 'string') return;
+      event.preventDefault();
+      setView({ kind: 'task', id });
+    };
     const openSchedule = (event: Event) => {
       const id = (event as CustomEvent<{ scheduleId?: unknown }>).detail?.scheduleId;
       setView(typeof id === 'string' ? { kind: 'schedule', id } : { kind: 'schedules' });
     };
     document.addEventListener('click', openSchedules, true);
     window.addEventListener('nod:open-schedule', openSchedule);
+    window.addEventListener('nod:open-task', openTask);
     return () => {
+      window.removeEventListener('nod:open-task', openTask);
       document.removeEventListener('click', openSchedules, true);
       window.removeEventListener('nod:open-schedule', openSchedule);
     };
