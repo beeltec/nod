@@ -1,6 +1,9 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
+import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import { getDomain } from 'tldts';
 import { normalizeEmailAddress, type EmailDropReason } from '../../shared/email-policy.ts';
+
+export type DkimTxtResolver = (domain: string) => Promise<string[][]>;
 
 export interface RawHeader {
   key: string;
@@ -25,6 +28,14 @@ const reportContentType = /^(?:multipart\/report|message\/delivery-status)(?:\s*
 const deliveryStatusReport = /report-type\s*=\s*"?delivery-status"?/i;
 const daemonSender = /(?:^|[\s<"])(?:mailer-daemon|postmaster)(?:@|[\s>"]|$)/i;
 const domainSyntax = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
+const selectorSyntax = /^[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?$/i;
+const ed25519SpkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+const maxDkimCandidates = 5;
+const dkimDnsTimeoutMs = 5000;
+const dkimCacheMaxEntries = 256;
+const dkimCacheHitTtlMs = 5 * 60 * 1000;
+const dkimCacheMissTtlMs = 30 * 1000;
+const dkimDnsCache = new Map<string, { expiresAt: number; records: string[][] | null }>();
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
@@ -503,6 +514,406 @@ export function verifySenderAuthentication(input: {
     }
   }
   return { ok: false, reason: 'auth_failed' };
+}
+
+interface ParsedDkimSignature {
+  algorithm: 'rsa-sha256' | 'ed25519-sha256';
+  headerCanon: 'simple' | 'relaxed';
+  bodyCanon: 'simple' | 'relaxed';
+  domain: string;
+  selector: string;
+  signedHeaders: string[];
+  bodyHash: Buffer;
+  signature: Buffer;
+}
+
+function parseTagValueList(rawValue: string): Map<string, string> | null {
+  const tags = new Map<string, string>();
+  for (const part of rawValue.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) return null;
+    const key = trimmed.slice(0, eq).trim().toLowerCase();
+    if (!key || !/^[a-z0-9_]+$/.test(key) || tags.has(key)) return null;
+    const val = trimmed.slice(eq + 1).trim();
+    tags.set(key, val);
+  }
+  return tags;
+}
+
+function parseDkimSignatureHeader(
+  rawValue: string,
+  fromDomain: string,
+  nowSeconds: number,
+): ParsedDkimSignature | null {
+  const tags = parseTagValueList(rawValue);
+  if (!tags) return null;
+  if (tags.get('v') !== '1') return null;
+  if (tags.has('l')) return null;
+
+  const algRaw = tags.get('a')?.toLowerCase();
+  if (algRaw !== 'rsa-sha256' && algRaw !== 'ed25519-sha256') return null;
+
+  const domain = tags.get('d')?.toLowerCase().replace(/\.$/, '') ?? '';
+  if (!domain || !domainSyntax.test(domain) || domain.includes('..') || !domain.includes('.')) {
+    return null;
+  }
+  if (!domainsAligned(domain, fromDomain)) return null;
+
+  const identity = tags.get('i');
+  if (identity !== undefined) {
+    const identityDomain = extractDomainFromProperty(identity);
+    if (!identityDomain || (identityDomain !== domain && !identityDomain.endsWith(`.${domain}`))) {
+      return null;
+    }
+  }
+
+  const selector = tags.get('s')?.replace(/\.$/, '') ?? '';
+  if (
+    !selector ||
+    selector.length > 253 ||
+    selector.includes('..') ||
+    !selectorSyntax.test(selector)
+  ) {
+    return null;
+  }
+
+  const queryTag = tags.get('q');
+  if (queryTag !== undefined) {
+    const methods = queryTag
+      .split(':')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    if (!methods.includes('dns/txt')) return null;
+  }
+
+  const expiresTag = tags.get('x');
+  if (expiresTag !== undefined) {
+    if (!/^\d+$/.test(expiresTag)) return null;
+    if (nowSeconds > Number(expiresTag)) return null;
+  }
+
+  const canonRaw = (tags.get('c') ?? 'simple/simple').toLowerCase();
+  const canonParts = canonRaw.split('/');
+  if (canonParts.length > 2) return null;
+  const headerCanon = canonParts[0]?.trim() || 'simple';
+  const bodyCanon = canonParts[1]?.trim() || 'simple';
+  if (
+    (headerCanon !== 'simple' && headerCanon !== 'relaxed') ||
+    (bodyCanon !== 'simple' && bodyCanon !== 'relaxed')
+  ) {
+    return null;
+  }
+
+  const headersTag = tags.get('h') ?? '';
+  const signedHeaders = headersTag
+    .split(':')
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+  if (!signedHeaders.includes('from')) return null;
+
+  const bhClean = (tags.get('bh') ?? '').replace(/\s+/g, '');
+  const bClean = (tags.get('b') ?? '').replace(/\s+/g, '');
+  if (
+    !bhClean ||
+    !bClean ||
+    !/^[A-Za-z0-9+/=]+$/.test(bhClean) ||
+    !/^[A-Za-z0-9+/=]+$/.test(bClean)
+  ) {
+    return null;
+  }
+  const bodyHash = Buffer.from(bhClean, 'base64');
+  const signature = Buffer.from(bClean, 'base64');
+  if (bodyHash.length !== 32 || signature.length === 0) return null;
+
+  return {
+    algorithm: algRaw,
+    headerCanon,
+    bodyCanon,
+    domain,
+    selector,
+    signedHeaders,
+    bodyHash,
+    signature,
+  };
+}
+
+export function hasAlignedDkimSignature(
+  headers: RawHeader[],
+  fromAddress: string,
+  nowMs = Date.now(),
+): boolean {
+  const normalizedFrom = normalizeEmailAddress(fromAddress);
+  if (!normalizedFrom) return false;
+  const fromDomain = normalizedFrom.slice(normalizedFrom.indexOf('@') + 1);
+  const nowSeconds = Math.floor(nowMs / 1000);
+  let checked = 0;
+  for (const header of headers) {
+    if (header.key !== 'dkim-signature') continue;
+    if (parseDkimSignatureHeader(header.value, fromDomain, nowSeconds)) return true;
+    checked++;
+    if (checked >= maxDkimCandidates) break;
+  }
+  return false;
+}
+
+function normalizeCrlf(input: string): string {
+  return input.replace(/\r?\n/g, '\r\n');
+}
+
+function splitExactRawMessage(raw: Buffer | string): {
+  headers: Array<{ key: string; exact: string; unfoldedValue: string }>;
+  body: string;
+} {
+  const source = Buffer.isBuffer(raw) ? raw.toString('latin1') : raw;
+  const crlfSplit = source.indexOf('\r\n\r\n');
+  const lfSplit = source.indexOf('\n\n');
+  let headerBlock = source;
+  let body = '';
+  if (crlfSplit >= 0 && (lfSplit < 0 || crlfSplit < lfSplit)) {
+    headerBlock = source.slice(0, crlfSplit);
+    body = source.slice(crlfSplit + 4);
+  } else if (lfSplit >= 0) {
+    headerBlock = source.slice(0, lfSplit);
+    body = source.slice(lfSplit + 2);
+  }
+  const normalizedHeaderBlock = normalizeCrlf(headerBlock);
+  const lines = normalizedHeaderBlock ? normalizedHeaderBlock.split('\r\n') : [];
+  const exactEntries: string[] = [];
+  for (const line of lines) {
+    if (!line) continue;
+    if ((line.startsWith(' ') || line.startsWith('\t')) && exactEntries.length > 0) {
+      exactEntries[exactEntries.length - 1] += `\r\n${line}`;
+    } else {
+      exactEntries.push(line);
+    }
+  }
+  const headers: Array<{ key: string; exact: string; unfoldedValue: string }> = [];
+  for (const exact of exactEntries) {
+    const colon = exact.indexOf(':');
+    if (colon <= 0) continue;
+    const key = exact.slice(0, colon).trim().toLowerCase();
+    if (!key) continue;
+    const unfoldedValue = exact
+      .slice(colon + 1)
+      .replace(/\r\n[ \t]+/g, ' ')
+      .trim();
+    headers.push({ key, exact, unfoldedValue });
+  }
+  return { headers, body };
+}
+
+function canonicalizeBody(rawBody: string, mode: 'simple' | 'relaxed'): string {
+  if (!rawBody) return mode === 'simple' ? '\r\n' : '';
+  const normalized = normalizeCrlf(rawBody);
+  const lines = normalized.endsWith('\r\n')
+    ? normalized.slice(0, -2).split('\r\n')
+    : normalized.split('\r\n');
+  const processed =
+    mode === 'relaxed'
+      ? lines.map((line) => line.replace(/[ \t]+$/g, '').replace(/[ \t]+/g, ' '))
+      : lines;
+  while (processed.length > 0 && processed[processed.length - 1] === '') {
+    processed.pop();
+  }
+  if (processed.length === 0) return mode === 'simple' ? '\r\n' : '';
+  return `${processed.join('\r\n')}\r\n`;
+}
+
+function canonicalizeHeader(exact: string, mode: 'simple' | 'relaxed'): string {
+  if (mode === 'simple') return exact;
+  const colon = exact.indexOf(':');
+  if (colon <= 0) return exact;
+  const name = exact.slice(0, colon).trim().toLowerCase();
+  const value = exact
+    .slice(colon + 1)
+    .replace(/\r\n([ \t]+)/g, '$1')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/^[ \t]+|[ \t]+$/g, '');
+  return `${name}:${value}`;
+}
+
+function stripSignatureTagValue(exactDkimHeader: string): string {
+  const colon = exactDkimHeader.indexOf(':');
+  if (colon <= 0) return exactDkimHeader;
+  const namePart = exactDkimHeader.slice(0, colon + 1);
+  const valuePart = exactDkimHeader.slice(colon + 1);
+  const stripped = valuePart.replace(/(^|;)([ \t\r\n]*b[ \t\r\n]*=)([^;]*)/i, '$1$2');
+  return `${namePart}${stripped}`;
+}
+
+async function resolveDkimTxtRecords(
+  qname: string,
+  customResolver?: DkimTxtResolver,
+): Promise<string[][] | null> {
+  if (customResolver) {
+    try {
+      return await customResolver(qname);
+    } catch {
+      return null;
+    }
+  }
+  const now = Date.now();
+  const cached = dkimDnsCache.get(qname);
+  if (cached && cached.expiresAt > now) {
+    return cached.records;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let records: string[][] | null = null;
+  try {
+    records = await Promise.race([
+      dnsResolveTxt(qname),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), dkimDnsTimeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } catch {
+    records = null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (dkimDnsCache.size >= dkimCacheMaxEntries) {
+    const oldest = dkimDnsCache.keys().next().value;
+    if (oldest !== undefined) dkimDnsCache.delete(oldest);
+  }
+  dkimDnsCache.set(qname, {
+    expiresAt: now + (records ? dkimCacheHitTtlMs : dkimCacheMissTtlMs),
+    records,
+  });
+  return records;
+}
+
+function verifyWithDnsRecord(input: {
+  recordText: string;
+  sig: ParsedDkimSignature;
+  fromDomain: string;
+  signedData: Buffer;
+}): boolean {
+  const tags = parseTagValueList(input.recordText);
+  if (!tags) return false;
+  const version = tags.get('v');
+  if (version !== undefined && version.toUpperCase() !== 'DKIM1') return false;
+
+  const keyType = (tags.get('k') ?? 'rsa').toLowerCase();
+  const expectedKeyType = input.sig.algorithm === 'ed25519-sha256' ? 'ed25519' : 'rsa';
+  if (keyType !== expectedKeyType) return false;
+
+  const hashTag = tags.get('h');
+  if (hashTag !== undefined) {
+    const hashes = hashTag
+      .split(':')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    if (!hashes.includes('sha256')) return false;
+  }
+
+  const serviceTag = tags.get('s');
+  if (serviceTag !== undefined) {
+    const services = serviceTag
+      .split(':')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    if (!services.includes('*') && !services.includes('email')) return false;
+  }
+
+  const flagsTag = tags.get('t');
+  if (flagsTag !== undefined) {
+    const flags = flagsTag
+      .split(':')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    if (flags.includes('s') && input.sig.domain !== input.fromDomain) return false;
+  }
+
+  const publicKeyClean = (tags.get('p') ?? '').replace(/\s+/g, '');
+  if (!publicKeyClean || !/^[A-Za-z0-9+/=]+$/.test(publicKeyClean)) return false;
+
+  try {
+    const keyBytes = Buffer.from(publicKeyClean, 'base64');
+    if (keyType === 'rsa') {
+      const publicKey = createPublicKey({ key: keyBytes, format: 'der', type: 'spki' });
+      if (publicKey.asymmetricKeyType !== 'rsa') return false;
+      if ((publicKey.asymmetricKeyDetails?.modulusLength ?? 0) < 1024) return false;
+      return cryptoVerify('sha256', input.signedData, publicKey, input.sig.signature);
+    }
+    const der = keyBytes.length === 32 ? Buffer.concat([ed25519SpkiPrefix, keyBytes]) : keyBytes;
+    const publicKey = createPublicKey({ key: der, format: 'der', type: 'spki' });
+    if (publicKey.asymmetricKeyType !== 'ed25519') return false;
+    return cryptoVerify(null, input.signedData, publicKey, input.sig.signature);
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyDkimSignature(input: {
+  raw: Buffer | string;
+  fromAddress: string;
+  resolveTxt?: DkimTxtResolver;
+  nowMs?: number;
+}): Promise<{ ok: true } | { ok: false; reason: 'auth_failed' | 'auth_missing' }> {
+  const normalizedFrom = normalizeEmailAddress(input.fromAddress);
+  if (!normalizedFrom) return { ok: false, reason: 'auth_failed' };
+  const fromDomain = normalizedFrom.slice(normalizedFrom.indexOf('@') + 1);
+  const nowSeconds = Math.floor((input.nowMs ?? Date.now()) / 1000);
+  const { headers, body } = splitExactRawMessage(input.raw);
+  const fromCount = headers.filter((header) => header.key === 'from').length;
+  if (fromCount !== 1) return { ok: false, reason: 'auth_failed' };
+
+  let sawCandidate = false;
+  let checked = 0;
+  for (const header of headers) {
+    if (header.key !== 'dkim-signature') continue;
+    const parsed = parseDkimSignatureHeader(header.unfoldedValue, fromDomain, nowSeconds);
+    if (!parsed) continue;
+    sawCandidate = true;
+    checked++;
+    if (checked > maxDkimCandidates) break;
+
+    const canonBody = canonicalizeBody(body, parsed.bodyCanon);
+    const computedBh = createHash('sha256').update(Buffer.from(canonBody, 'latin1')).digest();
+    if (
+      computedBh.length !== parsed.bodyHash.length ||
+      !timingSafeEqual(computedBh, parsed.bodyHash)
+    ) {
+      continue;
+    }
+
+    const usedIndices = new Set<number>();
+    const signedLines: string[] = [];
+    let signedFrom = false;
+    for (const fieldName of parsed.signedHeaders) {
+      for (let idx = headers.length - 1; idx >= 0; idx--) {
+        if (usedIndices.has(idx)) continue;
+        if (headers[idx]!.key !== fieldName) continue;
+        usedIndices.add(idx);
+        if (fieldName === 'from') signedFrom = true;
+        signedLines.push(`${canonicalizeHeader(headers[idx]!.exact, parsed.headerCanon)}\r\n`);
+        break;
+      }
+    }
+    if (!signedFrom) continue;
+
+    const strippedSelf = stripSignatureTagValue(header.exact);
+    signedLines.push(canonicalizeHeader(strippedSelf, parsed.headerCanon));
+    const signedData = Buffer.from(signedLines.join(''), 'latin1');
+
+    const qname = `${parsed.selector}._domainkey.${parsed.domain}`;
+    const txtRecords = await resolveDkimTxtRecords(qname, input.resolveTxt);
+    if (!txtRecords?.length) continue;
+
+    for (const chunks of txtRecords) {
+      const recordText = chunks.join('');
+      if (verifyWithDnsRecord({ recordText, sig: parsed, fromDomain, signedData })) {
+        return { ok: true };
+      }
+    }
+  }
+
+  return sawCandidate
+    ? { ok: false, reason: 'auth_failed' }
+    : { ok: false, reason: 'auth_missing' };
 }
 
 export function createExternalRateLimiter(

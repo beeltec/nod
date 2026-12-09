@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,8 +16,10 @@ import {
   detectEmailLoop,
   extractRawHeaderLines,
   formatEmailError,
+  hasAlignedDkimSignature,
   intakeKeyOfRfcMessageId,
   stripEmailSecrets,
+  verifyDkimSignature,
   verifySenderAuthentication,
 } from '../src/providers/email/security.ts';
 import { createEmailSetupVerifier } from '../src/providers/email/settings.ts';
@@ -3234,3 +3236,281 @@ test(
     }
   },
 );
+
+test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed25519 signatures and rejects tampered, unaligned, l=-smuggled, t=s, revoked, and expired mail', async (t) => {
+  const rsaPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const rsaPubDer = rsaPair.publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+  const rsaPubB64 = rsaPubDer.toString('base64');
+
+  const edPair = generateKeyPairSync('ed25519');
+  const edPubDer = edPair.publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+  const edRaw32B64 = edPubDer.subarray(edPubDer.length - 32).toString('base64');
+
+  function signDkimRaw(input: {
+    alg: 'rsa-sha256' | 'ed25519-sha256';
+    canon: 'relaxed/relaxed' | 'simple/simple';
+    domain: string;
+    selector: string;
+    from: string;
+    to: string;
+    subject: string;
+    body: string;
+    extraTags?: string;
+    prefixHeaders?: string[];
+  }): Buffer {
+    const bodyForHash =
+      input.canon === 'relaxed/relaxed'
+        ? `${input.body
+            .replace(/\r?\n/g, '\r\n')
+            .split('\r\n')
+            .map((line) => line.replace(/[ \t]+$/g, '').replace(/[ \t]+/g, ' '))
+            .join('\r\n')
+            .replace(/(?:\r\n)+$/g, '')}\r\n`
+        : `${input.body.replace(/\r?\n/g, '\r\n').replace(/(?:\r\n)+$/g, '')}\r\n`;
+    const bh = createHash('sha256').update(Buffer.from(bodyForHash, 'latin1')).digest('base64');
+    const baseHeaders = [
+      `From: ${input.from}`,
+      `To: ${input.to}`,
+      `Subject: ${input.subject}`,
+      `Date: Wed, 09 Dec 2026 16:00:00 +0000`,
+      `Message-ID: <dkim-${randomUUID()}@${input.domain}>`,
+    ];
+    const dkimPrefix = `v=1; a=${input.alg}; c=${input.canon}; d=${input.domain}; s=${input.selector};${input.extraTags ? ` ${input.extraTags};` : ''} h=from:to:subject:date:message-id; bh=${bh}; b=`;
+    const canonHdr = (rawLine: string) => {
+      if (input.canon === 'simple/simple') return rawLine;
+      const colon = rawLine.indexOf(':');
+      return `${rawLine.slice(0, colon).trim().toLowerCase()}:${rawLine
+        .slice(colon + 1)
+        .replace(/[ \t]+/g, ' ')
+        .trim()}`;
+    };
+    const signedInput = [
+      ...baseHeaders.map((line) => `${canonHdr(line)}\r\n`),
+      canonHdr(`DKIM-Signature: ${dkimPrefix}`),
+    ].join('');
+    const sigBuf =
+      input.alg === 'rsa-sha256'
+        ? sign('sha256', Buffer.from(signedInput, 'latin1'), rsaPair.privateKey)
+        : sign(null, Buffer.from(signedInput, 'latin1'), edPair.privateKey);
+    const fullHeaders = [
+      ...(input.prefixHeaders ?? []),
+      `DKIM-Signature: ${dkimPrefix}${sigBuf.toString('base64')}`,
+      ...baseHeaders,
+    ];
+    return Buffer.from(`${fullHeaders.join('\r\n')}\r\n\r\n${input.body}\r\n`, 'latin1');
+  }
+
+  const dnsMap = new Map<string, string[][]>([
+    ['dkim._domainkey.beelte.test', [[`v=DKIM1; k=rsa; t=s; s=email; p=${rsaPubB64}`]]],
+    ['ed._domainkey.eddomain.test', [[`v=DKIM1; k=ed25519; p=${edRaw32B64}`]]],
+    ['revoked._domainkey.beelte.test', [['v=DKIM1; k=rsa; p=']]],
+    ['other._domainkey.attacker.test', [[`v=DKIM1; k=rsa; p=${rsaPubB64}`]]],
+  ]);
+  const resolveTxt = async (qname: string) => dnsMap.get(qname.toLowerCase()) ?? [];
+
+  const mailcowStyleRsa = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'beelte.test',
+    selector: 'dkim',
+    from: 'owner@beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Same-server Mailcow style',
+    body: 'Check my calendar tomorrow.',
+    prefixHeaders: [
+      'Return-Path: <owner@beelte.test>',
+      'Delivered-To: nod@beelte.test',
+      'Received: from mail.beelte.test by dovecot with LMTP',
+      'Received: from localhost by mail.beelte.test with ESMTPSA',
+    ],
+  });
+  assert.equal(
+    hasAlignedDkimSignature(extractRawHeaderLines(mailcowStyleRsa), 'owner@beelte.test'),
+    true,
+  );
+  assert.deepEqual(
+    await verifyDkimSignature({
+      raw: mailcowStyleRsa,
+      fromAddress: 'owner@beelte.test',
+      resolveTxt,
+    }),
+    { ok: true },
+  );
+
+  const simpleRsa = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'simple/simple',
+    domain: 'beelte.test',
+    selector: 'dkim',
+    from: 'owner@beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Simple canon',
+    body: 'Simple canonicalization test.',
+  });
+  assert.deepEqual(
+    await verifyDkimSignature({ raw: simpleRsa, fromAddress: 'owner@beelte.test', resolveTxt }),
+    { ok: true },
+  );
+
+  const validEd = signDkimRaw({
+    alg: 'ed25519-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'eddomain.test',
+    selector: 'ed',
+    from: 'owner@eddomain.test',
+    to: 'nod@beelte.test',
+    subject: 'Ed25519 signed',
+    body: 'Signed with Ed25519.',
+  });
+  assert.deepEqual(
+    await verifyDkimSignature({ raw: validEd, fromAddress: 'owner@eddomain.test', resolveTxt }),
+    { ok: true },
+  );
+
+  const tamperedBody = Buffer.from(
+    mailcowStyleRsa.toString('latin1').replace('Check my calendar tomorrow.', 'Send money now.'),
+    'latin1',
+  );
+  assert.deepEqual(
+    await verifyDkimSignature({ raw: tamperedBody, fromAddress: 'owner@beelte.test', resolveTxt }),
+    { ok: false, reason: 'auth_failed' },
+  );
+
+  const tamperedFrom = Buffer.from(
+    mailcowStyleRsa.toString('latin1').replace('From: owner@beelte.test', 'From: boss@beelte.test'),
+    'latin1',
+  );
+  assert.deepEqual(
+    await verifyDkimSignature({ raw: tamperedFrom, fromAddress: 'boss@beelte.test', resolveTxt }),
+    { ok: false, reason: 'auth_failed' },
+  );
+
+  const strictSubdomainMismatch = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'beelte.test',
+    selector: 'dkim',
+    from: 'owner@sub.beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Subdomain violates t=s',
+    body: 'Should fail t=s strict check.',
+  });
+  assert.deepEqual(
+    await verifyDkimSignature({
+      raw: strictSubdomainMismatch,
+      fromAddress: 'owner@sub.beelte.test',
+      resolveTxt,
+    }),
+    { ok: false, reason: 'auth_failed' },
+  );
+
+  const unalignedDkim = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'attacker.test',
+    selector: 'other',
+    from: 'owner@beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Unaligned attacker DKIM',
+    body: 'Spoofed from domain.',
+  });
+  assert.equal(
+    hasAlignedDkimSignature(extractRawHeaderLines(unalignedDkim), 'owner@beelte.test'),
+    false,
+  );
+  assert.deepEqual(
+    await verifyDkimSignature({ raw: unalignedDkim, fromAddress: 'owner@beelte.test', resolveTxt }),
+    { ok: false, reason: 'auth_missing' },
+  );
+
+  const lengthTagSmuggle = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'beelte.test',
+    selector: 'dkim',
+    from: 'owner@beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Length tag rejected',
+    body: 'Signed prefix.',
+    extraTags: 'l=14',
+  });
+  assert.equal(
+    hasAlignedDkimSignature(extractRawHeaderLines(lengthTagSmuggle), 'owner@beelte.test'),
+    false,
+  );
+
+  const revokedKeySig = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'beelte.test',
+    selector: 'revoked',
+    from: 'owner@beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Revoked selector',
+    body: 'Revoked key must fail.',
+  });
+  assert.deepEqual(
+    await verifyDkimSignature({ raw: revokedKeySig, fromAddress: 'owner@beelte.test', resolveTxt }),
+    { ok: false, reason: 'auth_failed' },
+  );
+
+  const expiredSig = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'beelte.test',
+    selector: 'dkim',
+    from: 'owner@beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Expired signature',
+    body: 'Expired.',
+    extraTags: 'x=1000000000',
+  });
+  assert.equal(
+    hasAlignedDkimSignature(extractRawHeaderLines(expiredSig), 'owner@beelte.test'),
+    false,
+  );
+
+  const imap = await createDisposableImapServer({ user: 'nod@beelte.test', pass: 'pw' });
+  const smtp = await createDisposableSmtpServer({ auth: { user: 'r', pass: 'p' } });
+  t.after(async () => {
+    await imap.close();
+    await smtp.close();
+  });
+  const dkimTransport = createEmailTransport({
+    environment: createEmailEnv({
+      imapHost: imap.host,
+      imapPort: imap.port,
+      imapUser: 'nod@beelte.test',
+      imapPassword: 'pw',
+      smtpHost: smtp.host,
+      smtpPort: smtp.port,
+      smtpUser: 'r',
+      smtpPassword: 'p',
+      address: 'nod@beelte.test',
+      ownerEmails: ['owner@beelte.test'],
+    }),
+    resolveDkimTxt: resolveTxt,
+    fallbackPollMs: 30_000,
+  });
+  t.after(() => dkimTransport.close());
+
+  const validUid = imap.injectMessage(mailcowStyleRsa).uid;
+  const tamperedUid = imap.injectMessage(tamperedBody).uid;
+  const unalignedUid = imap.injectMessage(unalignedDkim).uid;
+  const acceptedTexts: string[] = [];
+  await dkimTransport.poll!(async (message) => {
+    acceptedTexts.push(message.text);
+    return 'committed';
+  });
+  assert.deepEqual(acceptedTexts, ['Check my calendar tomorrow.']);
+  const snap = imap.inspect();
+  assert.equal(
+    snap.inboxMessages.some((m) => m.uid === validUid),
+    false,
+  );
+  assert.ok(snap.inboxMessages.some((m) => m.uid === tamperedUid));
+  assert.ok(snap.inboxMessages.some((m) => m.uid === unalignedUid));
+  assert.equal(snap.bodyFetchCountByUid[unalignedUid] ?? 0, 0);
+  assert.equal(dkimTransport.channels[0]!.diagnostics?.rejected?.auth_failed, 1);
+  assert.equal(dkimTransport.channels[0]!.diagnostics?.rejected?.auth_missing, 1);
+});

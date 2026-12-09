@@ -33,10 +33,13 @@ import {
   detectEmailLoop,
   extractRawHeaderLines,
   formatEmailError,
+  hasAlignedDkimSignature,
   intakeKeyOfRfcMessageId,
   normalizeRfcMessageId,
   syntheticIntakeKey,
+  verifyDkimSignature,
   verifySenderAuthentication,
+  type DkimTxtResolver,
   type RawHeader,
 } from './security.ts';
 import {
@@ -97,6 +100,7 @@ export interface EmailTransportOptions {
   maxInboundRawBytes?: number;
   rateLimit?: { maxPerSender?: number; maxGlobal?: number; windowMs?: number };
   tls?: Pick<TlsConnectionOptions, 'ca' | 'rejectUnauthorized' | 'servername'>;
+  resolveDkimTxt?: DkimTxtResolver;
   beforeAccept?: (info: { uid: number; messageId: string }) => Promise<void> | void;
   beforeExpunge?: (info: {
     uid: number;
@@ -886,6 +890,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
         fromAddress: string;
         fromDisplayName?: string;
         senderRole: 'owner' | 'external';
+        needsDkimVerify: boolean;
       }
     | { ok: false; reason: EmailDropReason } {
     const loopReason = detectEmailLoop({ headers: rawHeaders, sentIds });
@@ -908,7 +913,17 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       trustedAuthservId: config.trustedAuthservId,
       allowUnauthenticatedLocal: config.allowUnauthenticatedLocal,
     });
-    if (!authResult.ok) return { ok: false, reason: authResult.reason };
+    let needsDkimVerify = false;
+    if (!authResult.ok) {
+      if (
+        authResult.reason === 'auth_missing' &&
+        hasAlignedDkimSignature(rawHeaders, fromAddress)
+      ) {
+        needsDkimVerify = true;
+      } else {
+        return { ok: false, reason: authResult.reason };
+      }
+    }
 
     if (classification.kind === 'external_allowed' && !rateLimiter.check(fromAddress)) {
       return { ok: false, reason: 'rate_limited' };
@@ -919,6 +934,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       fromAddress,
       ...(parsedFrom.displayName ? { fromDisplayName: parsedFrom.displayName } : {}),
       senderRole: classification.kind === 'owner' ? 'owner' : 'external',
+      needsDkimVerify,
     };
   }
 
@@ -1124,6 +1140,18 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       if (!verifiedGate.ok) {
         await rejectAndAdvance(verifiedGate.reason);
         continue;
+      }
+      if (verifiedGate.needsDkimVerify) {
+        const dkimResult = await verifyDkimSignature({
+          raw: rawBuffer,
+          fromAddress: verifiedGate.fromAddress,
+          resolveTxt: options.resolveDkimTxt,
+        });
+        if (!isCurrent()) return;
+        if (!dkimResult.ok) {
+          await rejectAndAdvance(dkimResult.reason);
+          continue;
+        }
       }
       const { fromAddress, fromDisplayName, senderRole } = verifiedGate;
 
