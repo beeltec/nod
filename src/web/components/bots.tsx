@@ -1266,6 +1266,7 @@ export function PanelProvider({
   bot,
   available,
   ready,
+  threadId,
   tasks,
   activity,
   onAsk,
@@ -1275,6 +1276,7 @@ export function PanelProvider({
   bot?: Bot;
   available: boolean;
   ready: boolean;
+  threadId?: string;
   tasks: Task[];
   activity: Activity[];
   onAsk(text: string): void;
@@ -1297,8 +1299,8 @@ export function PanelProvider({
   const work = sortWork(tasks, bot?.id);
   const plans = schedules.data && sortSchedules(schedules.data, bot?.id);
   useFirstWork(
-    bot?.id ?? 'nod',
-    available,
+    bot?.id ?? `nod-${threadId ?? ''}`,
+    available && Boolean(bot || threadId),
     ready ? [...work.open, ...work.done].map((task) => task.id) : null,
     plans ? [...plans.upcoming, ...plans.inactive].map((item) => item.id) : null,
     () => {

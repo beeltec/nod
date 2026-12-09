@@ -287,6 +287,7 @@ function Workspace({
         bot={path === '/' ? undefined : openBot}
         available={path === '/' || Boolean(openBot)}
         ready={Boolean(state)}
+        threadId={state?.threadId}
         tasks={state?.tasks ?? []}
         activity={connected ? (state?.activity ?? []) : []}
         onAsk={(text) => askInChat(text, path === '/' ? undefined : openBot?.id)}
