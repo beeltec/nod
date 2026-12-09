@@ -3305,9 +3305,9 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
   }
 
   const dnsMap = new Map<string, string[][]>([
-    ['dkim._domainkey.beelte.test', [[`v=DKIM1; k=rsa; t=s; s=email; p=${rsaPubB64}`]]],
+    ['dkim._domainkey.dkimdomain.test', [[`v=DKIM1; k=rsa; t=s; s=email; p=${rsaPubB64}`]]],
     ['ed._domainkey.eddomain.test', [[`v=DKIM1; k=ed25519; p=${edRaw32B64}`]]],
-    ['revoked._domainkey.beelte.test', [['v=DKIM1; k=rsa; p=']]],
+    ['revoked._domainkey.dkimdomain.test', [['v=DKIM1; k=rsa; p=']]],
     ['other._domainkey.attacker.test', [[`v=DKIM1; k=rsa; p=${rsaPubB64}`]]],
   ]);
   const resolveTxt = async (qname: string) => dnsMap.get(qname.toLowerCase()) ?? [];
@@ -3315,27 +3315,27 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
   const mailcowStyleRsa = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
-    domain: 'beelte.test',
+    domain: 'dkimdomain.test',
     selector: 'dkim',
-    from: 'owner@beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Same-server Mailcow style',
     body: 'Check my calendar tomorrow.',
     prefixHeaders: [
-      'Return-Path: <owner@beelte.test>',
-      'Delivered-To: nod@beelte.test',
-      'Received: from mail.beelte.test by dovecot with LMTP',
-      'Received: from localhost by mail.beelte.test with ESMTPSA',
+      'Return-Path: <owner@dkimdomain.test>',
+      'Delivered-To: nod@dkimdomain.test',
+      'Received: from mail.dkimdomain.test by dovecot with LMTP',
+      'Received: from localhost by mail.dkimdomain.test with ESMTPSA',
     ],
   });
   assert.equal(
-    hasAlignedDkimSignature(extractRawHeaderLines(mailcowStyleRsa), 'owner@beelte.test'),
+    hasAlignedDkimSignature(extractRawHeaderLines(mailcowStyleRsa), 'owner@dkimdomain.test'),
     true,
   );
   assert.deepEqual(
     await verifyDkimSignature({
       raw: mailcowStyleRsa,
-      fromAddress: 'owner@beelte.test',
+      fromAddress: 'owner@dkimdomain.test',
       resolveTxt,
     }),
     { ok: true },
@@ -3344,15 +3344,15 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
   const simpleRsa = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'simple/simple',
-    domain: 'beelte.test',
+    domain: 'dkimdomain.test',
     selector: 'dkim',
-    from: 'owner@beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Simple canon',
     body: 'Simple canonicalization test.',
   });
   assert.deepEqual(
-    await verifyDkimSignature({ raw: simpleRsa, fromAddress: 'owner@beelte.test', resolveTxt }),
+    await verifyDkimSignature({ raw: simpleRsa, fromAddress: 'owner@dkimdomain.test', resolveTxt }),
     { ok: true },
   );
 
@@ -3362,7 +3362,7 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
     domain: 'eddomain.test',
     selector: 'ed',
     from: 'owner@eddomain.test',
-    to: 'nod@beelte.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Ed25519 signed',
     body: 'Signed with Ed25519.',
   });
@@ -3376,34 +3376,44 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
     'latin1',
   );
   assert.deepEqual(
-    await verifyDkimSignature({ raw: tamperedBody, fromAddress: 'owner@beelte.test', resolveTxt }),
+    await verifyDkimSignature({
+      raw: tamperedBody,
+      fromAddress: 'owner@dkimdomain.test',
+      resolveTxt,
+    }),
     { ok: false, reason: 'auth_failed' },
   );
 
   const tamperedFrom = Buffer.from(
-    mailcowStyleRsa.toString('latin1').replace('From: owner@beelte.test', 'From: boss@beelte.test'),
+    mailcowStyleRsa
+      .toString('latin1')
+      .replace('From: owner@dkimdomain.test', 'From: boss@dkimdomain.test'),
     'latin1',
   );
   assert.deepEqual(
-    await verifyDkimSignature({ raw: tamperedFrom, fromAddress: 'boss@beelte.test', resolveTxt }),
+    await verifyDkimSignature({
+      raw: tamperedFrom,
+      fromAddress: 'boss@dkimdomain.test',
+      resolveTxt,
+    }),
     { ok: false, reason: 'auth_failed' },
   );
 
   const strictSubdomainAllowed = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
-    domain: 'beelte.test',
+    domain: 'dkimdomain.test',
     selector: 'dkim',
-    from: 'owner@sub.beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@sub.dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Parent d= with i=@d and subdomain From',
     body: 'Valid org alignment under RFC 6376 t=s.',
-    extraTags: 'i=@beelte.test',
+    extraTags: 'i=@dkimdomain.test',
   });
   assert.deepEqual(
     await verifyDkimSignature({
       raw: strictSubdomainAllowed,
-      fromAddress: 'owner@sub.beelte.test',
+      fromAddress: 'owner@sub.dkimdomain.test',
       resolveTxt,
     }),
     { ok: true },
@@ -3412,18 +3422,18 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
   const strictIdentityMismatch = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
-    domain: 'beelte.test',
+    domain: 'dkimdomain.test',
     selector: 'dkim',
-    from: 'owner@beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Subdomain i= violates t=s',
     body: 'Should fail t=s strict i= check.',
-    extraTags: 'i=@sub.beelte.test',
+    extraTags: 'i=@sub.dkimdomain.test',
   });
   assert.deepEqual(
     await verifyDkimSignature({
       raw: strictIdentityMismatch,
-      fromAddress: 'owner@beelte.test',
+      fromAddress: 'owner@dkimdomain.test',
       resolveTxt,
     }),
     { ok: false, reason: 'auth_failed' },
@@ -3432,10 +3442,10 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
   const oversizedHeaderList = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
-    domain: 'beelte.test',
+    domain: 'dkimdomain.test',
     selector: 'dkim',
-    from: 'owner@beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Excessive h= list rejected',
     body: 'DoS guard.',
   });
@@ -3445,75 +3455,86 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
       .replace('h=from:to:subject:date:message-id;', `h=from:${'x-pad:'.repeat(300)}subject;`),
     'latin1',
   );
-  assert.equal(hasAlignedDkimSignature(extractRawHeaderLines(manyH), 'owner@beelte.test'), false);
+  assert.equal(
+    hasAlignedDkimSignature(extractRawHeaderLines(manyH), 'owner@dkimdomain.test'),
+    false,
+  );
 
   const unalignedDkim = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
     domain: 'attacker.test',
     selector: 'other',
-    from: 'owner@beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Unaligned attacker DKIM',
     body: 'Spoofed from domain.',
   });
   assert.equal(
-    hasAlignedDkimSignature(extractRawHeaderLines(unalignedDkim), 'owner@beelte.test'),
+    hasAlignedDkimSignature(extractRawHeaderLines(unalignedDkim), 'owner@dkimdomain.test'),
     false,
   );
   assert.deepEqual(
-    await verifyDkimSignature({ raw: unalignedDkim, fromAddress: 'owner@beelte.test', resolveTxt }),
+    await verifyDkimSignature({
+      raw: unalignedDkim,
+      fromAddress: 'owner@dkimdomain.test',
+      resolveTxt,
+    }),
     { ok: false, reason: 'auth_missing' },
   );
 
   const lengthTagSmuggle = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
-    domain: 'beelte.test',
+    domain: 'dkimdomain.test',
     selector: 'dkim',
-    from: 'owner@beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Length tag rejected',
     body: 'Signed prefix.',
     extraTags: 'l=14',
   });
   assert.equal(
-    hasAlignedDkimSignature(extractRawHeaderLines(lengthTagSmuggle), 'owner@beelte.test'),
+    hasAlignedDkimSignature(extractRawHeaderLines(lengthTagSmuggle), 'owner@dkimdomain.test'),
     false,
   );
 
   const revokedKeySig = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
-    domain: 'beelte.test',
+    domain: 'dkimdomain.test',
     selector: 'revoked',
-    from: 'owner@beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Revoked selector',
     body: 'Revoked key must fail.',
   });
   assert.deepEqual(
-    await verifyDkimSignature({ raw: revokedKeySig, fromAddress: 'owner@beelte.test', resolveTxt }),
+    await verifyDkimSignature({
+      raw: revokedKeySig,
+      fromAddress: 'owner@dkimdomain.test',
+      resolveTxt,
+    }),
     { ok: false, reason: 'auth_failed' },
   );
 
   const expiredSig = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
-    domain: 'beelte.test',
+    domain: 'dkimdomain.test',
     selector: 'dkim',
-    from: 'owner@beelte.test',
-    to: 'nod@beelte.test',
+    from: 'owner@dkimdomain.test',
+    to: 'nod@dkimdomain.test',
     subject: 'Expired signature',
     body: 'Expired.',
     extraTags: 'x=1000000000',
   });
   assert.equal(
-    hasAlignedDkimSignature(extractRawHeaderLines(expiredSig), 'owner@beelte.test'),
+    hasAlignedDkimSignature(extractRawHeaderLines(expiredSig), 'owner@dkimdomain.test'),
     false,
   );
 
-  const imap = await createDisposableImapServer({ user: 'nod@beelte.test', pass: 'pw' });
+  const imap = await createDisposableImapServer({ user: 'nod@dkimdomain.test', pass: 'pw' });
   const smtp = await createDisposableSmtpServer({ auth: { user: 'r', pass: 'p' } });
   t.after(async () => {
     await imap.close();
@@ -3523,14 +3544,14 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
     environment: createEmailEnv({
       imapHost: imap.host,
       imapPort: imap.port,
-      imapUser: 'nod@beelte.test',
+      imapUser: 'nod@dkimdomain.test',
       imapPassword: 'pw',
       smtpHost: smtp.host,
       smtpPort: smtp.port,
       smtpUser: 'r',
       smtpPassword: 'p',
-      address: 'nod@beelte.test',
-      ownerEmails: ['owner@beelte.test'],
+      address: 'nod@dkimdomain.test',
+      ownerEmails: ['owner@dkimdomain.test'],
     }),
     resolveDkimTxt: resolveTxt,
     fallbackPollMs: 30_000,
@@ -3558,20 +3579,23 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
   assert.equal(dkimTransport.channels[0]!.diagnostics?.rejected?.auth_missing, 1);
 
   let dnsFailing = true;
-  const tempfailImap = await createDisposableImapServer({ user: 'nod@beelte.test', pass: 'pw' });
+  const tempfailImap = await createDisposableImapServer({
+    user: 'nod@dkimdomain.test',
+    pass: 'pw',
+  });
   t.after(() => tempfailImap.close());
   const tempfailTransport = createEmailTransport({
     environment: createEmailEnv({
       imapHost: tempfailImap.host,
       imapPort: tempfailImap.port,
-      imapUser: 'nod@beelte.test',
+      imapUser: 'nod@dkimdomain.test',
       imapPassword: 'pw',
       smtpHost: smtp.host,
       smtpPort: smtp.port,
       smtpUser: 'r',
       smtpPassword: 'p',
-      address: 'nod@beelte.test',
-      ownerEmails: ['owner@beelte.test'],
+      address: 'nod@dkimdomain.test',
+      ownerEmails: ['owner@dkimdomain.test'],
     }),
     resolveDkimTxt: async (qname) => {
       if (dnsFailing) {
