@@ -440,8 +440,8 @@ export function createDefaultAdapters(
     get provider() {
       return models.current.provider;
     },
-    resolve: async () => {
-      const access = await models.resolve();
+    resolve: async (choice) => {
+      const access = await models.resolve(false, choice);
       return {
         ...access,
         effort: checkEffort(access.definition.choice.efforts),
@@ -889,14 +889,6 @@ async function initializeApplication(
   const onboardingCurator = adapters.onboardingCurator
     ? ledger.curator(adapters.onboardingCurator)
     : curator;
-  void adapters.models?.setSelectionCheck(() =>
-    onboardingCurator.curate({
-      task: 'check',
-      instructions: 'Return only {"ok":true}.',
-      input: {},
-      automatic: false,
-    }),
-  );
   const decisions = adapters.decisions && ledger.decisions(adapters.decisions);
   const review: ModelReview = async (instructions, input, signal, question, responseSchema) => {
     if (question) {
@@ -1062,8 +1054,6 @@ async function initializeApplication(
     pool,
     ownerId,
     review,
-    canDeliverLiteral: (channel, text, literal) =>
-      channels?.canDeliverLiteral(channel, text, literal) ?? false,
     preferences: async () =>
       (await memory.load()).entries
         .filter(
@@ -1985,6 +1975,17 @@ async function initializeApplication(
   });
   const localConsent = await localAccounts.readConsent(ownerId);
   analytics.setUsageData(ownerId, localConsent?.enabled ?? false, localConsent?.revision);
+  void adapters.models?.setSelectionCheck(
+    (model) =>
+      onboardingCurator.curate({
+        task: 'check',
+        instructions: 'Return only {"ok":true}.',
+        input: {},
+        automatic: false,
+        ...(model ? { model } : {}),
+      }),
+    captureAnalytics,
+  );
   const ownerProfile = async () => {
     const [connections, preferences] = await Promise.all([
       integrations.list(ownerId, { refresh: false }),

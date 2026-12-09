@@ -401,15 +401,17 @@ const factsPresentation = z.strictObject({
   ...common,
   type: z.literal('facts'),
   status: status
-    .describe('Only a state the evidence establishes, such as Confirmed or Pending.')
+    .describe(
+      'A short 1–2 word state the evidence establishes, such as Confirmed, Active, Scheduled or Pending.',
+    )
     .optional(),
   reference: z
     .strictObject({
       label: text(40).describe('What the code is, e.g. Confirmation, Order, Ticket, Booking ref.'),
-      value: text(80).describe('The exact reference, booking code or ID from the source.'),
+      value: text(80).describe('The exact external reference, booking code or order number.'),
     })
     .describe(
-      'The primary confirmation code, booking reference, order number or record ID so the owner can verify and copy it.',
+      'The primary external confirmation code, booking reference, order number or ticket number to copy; omit internal Nod UUIDs (schedule, task or thread IDs).',
     )
     .optional(),
   stats: z
@@ -428,10 +430,16 @@ const factsPresentation = z.strictObject({
     .array(
       fact.extend({
         strong: z.boolean().describe('A total or the key figure.').optional(),
-        copy: z.boolean().describe('Show a copy button for an ID, code or reference.').optional(),
+        copy: z
+          .boolean()
+          .describe('Show a copy button for an external code or reference.')
+          .optional(),
       }),
     )
     .max(20)
+    .describe(
+      'Short, scannable key-value fields (date, amount, cadence, address). Put multi-sentence findings, summaries and caveats in the message text.',
+    )
     .optional(),
   action: z
     .strictObject({
@@ -870,7 +878,29 @@ export function presentationPickChoices(value: Presentation) {
         item.route?.from.time && item.route.to.time
           ? `${item.route.from.time} → ${item.route.to.time}`
           : undefined;
-      const description = [times, item.value, item.sub].filter(Boolean).join(' · ');
+      const journeys = item.journeys?.map((journey) => {
+        const first = journey.legs[0]!;
+        const last = journey.legs.at(-1)!;
+        const text = [
+          journey.legs.map((leg) => leg.name).join(', '),
+          [
+            first.from.note,
+            first.from.time && last.to.time && `${first.from.time} → ${last.to.time}`,
+          ]
+            .filter(Boolean)
+            .join(' '),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return item.journeys!.length > 1 ? `${journey.label}: ${text}` : text;
+      });
+      const description = [
+        ...(journeys ?? [[item.route?.from.note, times].filter(Boolean).join(' ')]),
+        item.value,
+        item.sub,
+      ]
+        .filter(Boolean)
+        .join(' · ');
       return {
         label: clip(item.title, 120),
         ...(description ? { description: clip(description, 400) } : {}),
@@ -1294,11 +1324,12 @@ export function presentationText(value: Presentation) {
           [item.value, item.valueSub].filter(Boolean).join(' '),
           item.route &&
             [
-              `${[item.route.from.time, item.route.from.place].filter(Boolean).join(' ')} → ${[item.route.to.time, item.route.to.place, item.route.to.note].filter(Boolean).join(' ')}`,
+              `${[item.route.from.time, item.route.from.place, item.route.from.note].filter(Boolean).join(' ')} → ${[item.route.to.time, item.route.to.place, item.route.to.note].filter(Boolean).join(' ')}`,
               item.route.middle && `via ${item.route.middle.join(', ')}`,
             ]
               .filter(Boolean)
               .join(' '),
+          item.route?.duration,
           item.location && mapLocationUrl(item.location),
           item.url,
         ]

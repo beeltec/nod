@@ -530,6 +530,7 @@ input[type='range']:disabled {
   background: var(--background);
 }
 .browser-handoff-screen {
+  position: relative;
   display: grid;
   place-items: center;
   min-height: 240px;
@@ -549,6 +550,20 @@ input[type='range']:disabled {
   height: auto;
   cursor: default;
   user-select: none;
+  touch-action: pinch-zoom;
+}
+.browser-handoff-keyboard {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  font-size: 16px;
+  pointer-events: none;
 }
 .browser-handoff-bar {
   display: flex;

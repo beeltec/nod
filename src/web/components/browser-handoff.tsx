@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, LockKeyhole, Maximize2, Minimize2, RotateCw } from './icons';
+import { ArrowLeft, Keyboard, LockKeyhole, Maximize2, Minimize2, RotateCw } from './icons';
 import type { BrowserHandoffInput } from '../../shared/browser-handoff';
 import { ApiError, api, apiStream, errorMessage } from '../lib/api';
 import { browserFrames } from '../lib/browser-frames';
@@ -58,6 +58,10 @@ export function BrowserHandoff({
   onKeep?(keep: boolean): void;
 }) {
   const screen = useRef<HTMLDivElement>(null);
+  const keyboard = useRef<HTMLTextAreaElement>(null);
+  const typed = useRef('');
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  const [touch] = useState(() => window.matchMedia('(any-pointer: coarse)').matches);
   const dialog = useRef<HTMLDivElement>(null);
   const pending = useRef<BrowserHandoffInput[]>([]);
   const sending = useRef<Promise<void> | null>(null);
@@ -74,6 +78,8 @@ export function BrowserHandoff({
     reject: (reason: unknown) => void;
   } | null>(null);
   const pressed = useRef<{ x: number; y: number; button: (typeof buttons)[number] } | null>(null);
+  const pasteFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pasteToken = useRef(0);
   const [attempt, setAttempt] = useState(0);
   const [live, setLive] = useState(false);
   const [shown, setShown] = useState(false);
@@ -93,7 +99,15 @@ export function BrowserHandoff({
   const [saveError, setSaveError] = useState('');
   const unavailable = failures >= 3;
 
+  function clearPasteFallback() {
+    pasteToken.current += 1;
+    if (pasteFallback.current === null) return;
+    clearTimeout(pasteFallback.current);
+    pasteFallback.current = null;
+  }
+
   function stopInput(controller: AbortController = lifetime.current) {
+    clearPasteFallback();
     controller.abort();
     pending.current.length = 0;
     for (const copy of clipboardCopies.current.values()) copy.reject(controller.signal.reason);
@@ -206,25 +220,76 @@ export function BrowserHandoff({
     void flush().catch(() => {});
   }
 
-  function point(event: React.MouseEvent<HTMLImageElement>) {
-    const element = event.currentTarget;
+  function zoom(element: HTMLImageElement) {
     const box = element.getBoundingClientRect();
     if (!box.width || !box.height || !naturalSize.width || !naturalSize.height) return null;
-    const scale = Math.min(box.width / naturalSize.width, box.height / naturalSize.height);
+    return {
+      box,
+      scale: Math.min(box.width / naturalSize.width, box.height / naturalSize.height),
+    };
+  }
+
+  function point(element: HTMLImageElement, clientX: number, clientY: number) {
+    const shown = zoom(element);
+    if (!shown) return null;
+    const { box, scale } = shown;
     const width = naturalSize.width * scale;
     const height = naturalSize.height * scale;
-    const x = (event.clientX - box.left - (box.width - width) / 2) / width;
-    const y = (event.clientY - box.top - (box.height - height) / 2) / height;
+    const x = (clientX - box.left - (box.width - width) / 2) / width;
+    const y = (clientY - box.top - (box.height - height) / 2) / height;
     return x < 0 || x > 1 || y < 0 || y > 1 ? null : { x, y };
   }
 
+  function forget() {
+    typed.current = '';
+    if (keyboard.current) keyboard.current.value = '';
+  }
+
+  function retype(next: string) {
+    const before = Array.from(typed.current);
+    const after = Array.from(next);
+    let same = 0;
+    while (same < before.length && same < after.length && before[same] === after[same]) same++;
+    for (let index = same; index < before.length; index++) queue({ type: 'key', key: 'Backspace' });
+    const text = after.slice(same).join('');
+    if (text) queue({ type: 'text', text });
+    typed.current = next;
+  }
+
+  function typing(event: React.FormEvent<HTMLTextAreaElement>) {
+    const field = event.currentTarget;
+    const [line, ...rest] = field.value.split('\n');
+    retype(line);
+    if (rest.length) {
+      queue({ type: 'key', key: 'Enter' });
+      return forget();
+    }
+    if (!(event.nativeEvent as InputEvent).isComposing && line.length > 64) forget();
+  }
+
+  function typingKey(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing || event.key === 'Backspace' || !namedKeys.has(event.key))
+      return;
+    event.preventDefault();
+    queue({ type: 'key', key: `${event.shiftKey ? 'Shift+' : ''}${event.key}` });
+    forget();
+  }
+
+  function showKeyboard() {
+    keyboard.current?.blur();
+    keyboard.current?.focus();
+  }
+
   function mouse(event: React.MouseEvent<HTMLImageElement>, kind: 'move' | 'down' | 'up') {
-    const at = point(event);
+    const at = point(event.currentTarget, event.clientX, event.clientY);
     const button = buttons[event.button];
     if (kind !== 'move' && !button) return event.preventDefault();
     if (!at) return;
     if (kind === 'down') {
-      screen.current?.focus();
+      if (keyboard.current && document.activeElement === keyboard.current) {
+        event.preventDefault();
+        forget();
+      } else screen.current?.focus();
       pressed.current = { ...at, button };
     }
     if (kind === 'up') pressed.current = null;
@@ -270,7 +335,25 @@ export function BrowserHandoff({
     if (event.altKey) return;
     const letter = event.key.toLowerCase();
     if (event.ctrlKey || event.metaKey) {
-      if (!isPrimaryModifier(event, mac) || letter === 'v' || !/^[a-z0-9]$/.test(letter)) return;
+      if (!isPrimaryModifier(event, mac) || !/^[a-z0-9]$/.test(letter)) return;
+      if (letter === 'v') {
+        if (typeof navigator.clipboard?.readText === 'function') {
+          clearPasteFallback();
+          const token = pasteToken.current;
+          pasteFallback.current = setTimeout(() => {
+            pasteFallback.current = null;
+            if (pasteToken.current !== token || lifetime.current.signal.aborted) return;
+            void navigator.clipboard
+              .readText()
+              .then((text) => {
+                if (text && pasteToken.current === token && !lifetime.current.signal.aborted)
+                  pasteText(text);
+              })
+              .catch(() => {});
+          }, 0);
+        }
+        return;
+      }
       event.preventDefault();
       if (letter === 'c' && !event.shiftKey) return copy();
       return queue({ type: 'key', key: `Control+${event.shiftKey ? 'Shift+' : ''}${letter}` });
@@ -284,13 +367,16 @@ export function BrowserHandoff({
     }
   }
 
-  function paste(event: React.ClipboardEvent<HTMLDivElement>) {
-    event.preventDefault();
-    const text = event.clipboardData
-      .getData('text/plain')
-      .replace(/\r\n?/g, '\n')
-      .replace(/\n+$/, '');
+  function pasteText(raw: string) {
+    const text = raw.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
     for (const piece of text.match(/[\s\S]{1,2000}/gu) ?? []) queue({ type: 'text', text: piece });
+  }
+
+  function paste(event: ClipboardEvent | React.ClipboardEvent<HTMLDivElement>) {
+    clearPasteFallback();
+    event.preventDefault();
+    const text = event.clipboardData?.getData('text/plain');
+    if (text) pasteText(text);
   }
 
   async function navigate(action: 'back' | 'reload') {
@@ -479,9 +565,62 @@ export function BrowserHandoff({
         deltaY: Math.round(event.deltaY * scale),
       });
     };
+    const touchStart = (event: TouchEvent) => {
+      const [finger] = event.touches;
+      drag.current = null;
+      if (event.touches.length !== 1 || !(event.target instanceof HTMLImageElement)) return;
+      drag.current = { x: finger.clientX, y: finger.clientY };
+    };
+    const touchMove = (event: TouchEvent) => {
+      const from = drag.current;
+      const [finger] = event.touches;
+      if (!from || event.touches.length !== 1 || !(event.target instanceof HTMLImageElement))
+        return;
+      const shown = zoom(event.target);
+      if (!shown) return;
+      const deltaX = Math.round((from.x - finger.clientX) / shown.scale);
+      const deltaY = Math.round((from.y - finger.clientY) / shown.scale);
+      if (!deltaX && !deltaY) return;
+      const at = point(event.target, finger.clientX, finger.clientY);
+      if (at) queue({ type: 'mouse', event: 'move', ...at });
+      queue({ type: 'wheel', deltaX, deltaY });
+      drag.current = { x: from.x - deltaX * shown.scale, y: from.y - deltaY * shown.scale };
+    };
+    const touchEnd = () => {
+      drag.current = null;
+    };
+    const erase = (event: InputEvent) => {
+      const field = keyboard.current;
+      if (!field || event.target !== field || field.value) return;
+      if (event.inputType.startsWith('delete')) queue({ type: 'key', key: 'Backspace' });
+    };
     element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
-  }, [closed, live, expanded, loading, returning]);
+    element.addEventListener('touchstart', touchStart, { passive: true });
+    element.addEventListener('touchmove', touchMove, { passive: true });
+    element.addEventListener('touchend', touchEnd);
+    element.addEventListener('touchcancel', touchEnd);
+    element.addEventListener('beforeinput', erase);
+    return () => {
+      element.removeEventListener('wheel', wheel);
+      element.removeEventListener('touchstart', touchStart);
+      element.removeEventListener('touchmove', touchMove);
+      element.removeEventListener('touchend', touchEnd);
+      element.removeEventListener('touchcancel', touchEnd);
+      element.removeEventListener('beforeinput', erase);
+    };
+  }, [closed, live, expanded, loading, returning, naturalSize]);
+
+  useEffect(() => {
+    if (closed) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const element = screen.current;
+      if (!element || document.activeElement !== element) return;
+      if (event.defaultPrevented) return;
+      paste(event);
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  }, [closed, live, loading, returning]);
 
   useEffect(() => {
     if (!expanded || closed) return;
@@ -579,6 +718,20 @@ export function BrowserHandoff({
         onKeyDown={key}
         onPaste={paste}
       >
+        {touch && (
+          <textarea
+            ref={keyboard}
+            className="browser-handoff-keyboard"
+            aria-label="Type in Nod's browser"
+            tabIndex={-1}
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            onInput={typing}
+            onKeyDown={typingKey}
+          />
+        )}
         {!unavailable && (
           <img
             key={attempt}
@@ -657,6 +810,18 @@ export function BrowserHandoff({
           >
             <RotateCw size={16} className={loading ? 'spin' : undefined} />
           </Button>
+          {touch && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={showKeyboard}
+              disabled={!live || busy}
+              aria-label="Keyboard"
+              title="Keyboard"
+            >
+              <Keyboard size={16} />
+            </Button>
+          )}
         </div>
         <span>
           {paused

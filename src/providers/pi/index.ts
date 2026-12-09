@@ -40,7 +40,7 @@ import { createTurnFallback, modelKey } from './fallback.ts';
 import { modelContext } from './context.ts';
 import { createContextOutput, toolOutputReference } from './context-output.ts';
 import { audioContext, audioEntries, audioMessage, readsNativeAudio } from './audio.ts';
-import { modelFailure, piModelTrace, recordPiModelCall } from './traces.ts';
+import { modelFailure, modelRequestError, piModelTrace, recordPiModelCall } from './traces.ts';
 import type { ModelTraces } from '../../ports/traces.ts';
 import type { ModelAccess } from '../../ports/models.ts';
 import type { Agent, AgentEvent, AgentToolResult } from '../../ports/agent.ts';
@@ -66,7 +66,7 @@ import {
 } from '../../shared/models.ts';
 import { createSandbox, workspaceOutputs } from './sandbox.ts';
 import { untrustedBlock } from '../../shared/untrusted.ts';
-import { draft2020Schema } from '../../shared/json-schema.ts';
+import { providerToolSchema } from '../../shared/json-schema.ts';
 import { isPublicAddress, publicLookup } from '../agent-browser/network.ts';
 
 function isFinalAnswer(signature: string | undefined) {
@@ -391,7 +391,7 @@ function ownerContextCopies(ownerContext: string | undefined) {
   };
 }
 
-function draft2020Tools(pi: ExtensionAPI) {
+function normalizeToolSchemas(pi: ExtensionAPI) {
   pi.on('context_with_system', ({ messages }) => ({
     messages: messages.map((message) =>
       message.role === 'system' && message.toolsAdded
@@ -399,7 +399,7 @@ function draft2020Tools(pi: ExtensionAPI) {
             ...message,
             toolsAdded: message.toolsAdded.map((tool) => ({
               ...tool,
-              parameters: draft2020Schema(tool.parameters) as typeof tool.parameters,
+              parameters: providerToolSchema(tool.parameters) as typeof tool.parameters,
             })),
           }
         : message,
@@ -945,7 +945,7 @@ export function createPiAgent(options: {
             : []),
           earlierResults(requestStart(manager)),
           recentImages,
-          draft2020Tools,
+          normalizeToolSchemas,
           audioContext(manager, readsNativeAudio(model) && Boolean(input.readAudio)),
           threadPromptCache(input.threadId),
           ...(keepCache || scheduleCache
@@ -1545,6 +1545,8 @@ export function createPiAgent(options: {
                 triggerTurn: true,
               });
             else await session.prompt(text, { images, expandPromptTemplates: false });
+          } catch (error) {
+            throw modelRequestError(error);
           } finally {
             settings.applyOverrides({ compaction: budget.compaction, retry });
             if (dropFailedInput(manager)) session.refreshContext();

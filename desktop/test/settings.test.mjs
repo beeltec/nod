@@ -573,6 +573,7 @@ async function runningDesktop(
     enginePort = 4310,
     openDatabase,
     prepareRuntime,
+    installWsl,
     nativePageLoaded,
     enginePageLoaded,
     readyRenderers = true,
@@ -693,6 +694,11 @@ async function runningDesktop(
     startupEventFacts,
     startupErrorFacts,
     computerNames,
+    installWsl:
+      installWsl ??
+      (() => {
+        throw new Error('Synthetic unexpected WSL install');
+      }),
     app: {
       on: (name, listener) => appEvents.on(name, listener),
       once: (name, listener) => appEvents.once(name, listener),
@@ -1084,6 +1090,7 @@ async function runningDesktop(
       '',
     )
     .replace(/^  const \{ computerNames \} = await import\([\s\S]*?\);\n/m, '')
+    .replace(/^  const \{ installWsl \} = await import\([\s\S]*?\);\n/m, '')
     .replaceAll(
       'import.meta.url',
       JSON.stringify(new URL('../main/main.mjs', import.meta.url).href),
@@ -1461,6 +1468,7 @@ test('native local setup observes early runtime failure and recovery without pri
             statusCode: 503,
             signal: 'SIGKILL',
             syscall: 'open',
+            wslCode: 'HCS_E_SERVICE_NOT_AVAILABLE',
           },
         );
       onStatus({ stage: privateText, message: privateText, progress: 0.2 });
@@ -1500,6 +1508,7 @@ test('native local setup observes early runtime failure and recovery without pri
     assert.equal(observations()[0].properties.failure_http_status, 503);
     assert.equal(observations()[0].properties.failure_signal, 'SIGKILL');
     assert.equal(observations()[0].properties.failure_syscall, 'open');
+    assert.equal(observations()[0].properties.failure_wsl_code, 'HCS_E_SERVICE_NOT_AVAILABLE');
     await f.handlers.get('nod:prepare')(event, { retry: true });
     await waitFor(
       () => assert.ok(observations().some((item) => item.properties.runtime_status === 'ready')),
@@ -1554,6 +1563,7 @@ test('native local setup observes early runtime failure and recovery without pri
                 'failure_signal',
                 'failure_step',
                 'failure_syscall',
+                'failure_wsl_code',
               ]
             : item.properties.startup_status === 'failed'
               ? ['failure_exit_code']
@@ -2032,6 +2042,81 @@ test('a WSL install that Nod ran reports the first ready private computer once, 
   }
 });
 
+test('a WSL failure after Welcome reports its WSL code once a launch, only while usage sharing is on', async (t) => {
+  const failures = [
+    { code: 'NOD_WSL_REQUIRED', wslCode: 'HCS_E_SERVICE_NOT_AVAILABLE', exitCode: 4294967295 },
+    { code: 'NOD_WSL_REQUIRED', wslCode: 'HCS_E_SERVICE_NOT_AVAILABLE', exitCode: 4294967295 },
+    { wslCode: 'E_ACCESSDENIED', exitCode: 4294967295, step: 'import' },
+    { code: 'NOD_COMPUTER_STORAGE_FULL' },
+  ];
+  for (const usageData of [false, true]) {
+    let attempt = 0;
+    const f = await runningDesktop(
+      t,
+      async (resource) =>
+        new URL(resource).pathname === '/api/session'
+          ? Response.json({
+              settings: { usageData, onboardingCompleted: true },
+              analytics: { enabled: true },
+            })
+          : Response.json({ ok: true }),
+      {
+        initialState: 'fresh',
+        platform: 'win32',
+        packaged: true,
+        buildMetadata: { release: true },
+        allowStart: true,
+        installWsl: async () => assert.fail('No install is needed.'),
+        prepareRuntime: async () => {
+          throw Object.assign(new Error('Synthetic private-path WSL failure'), failures[attempt++]);
+        },
+      },
+    );
+    const events = () => f.nativeAnalytics.filter((item) => item.event === 'wsl_failure_observed');
+    try {
+      await mkdir(f.profileRoot, { recursive: true });
+      await writeFile(
+        join(f.profileRoot, 'wsl-install.json'),
+        JSON.stringify({ requestedAt: '2020-01-01T10:00:00.000Z', trigger: 'automatic' }),
+      );
+      await f.launch();
+      await f.prepare();
+      for (let retry = 1; retry < failures.length; retry++) {
+        await waitFor(() => assert.equal(attempt, retry), { attempts: 80, interval: 10 });
+        await f.prepare({ retry: true });
+      }
+      await waitFor(() => assert.equal(attempt, failures.length), { attempts: 80, interval: 10 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (!usageData) {
+        assert.equal(events().length, 0);
+        continue;
+      }
+      assert.deepEqual(
+        events().map(({ properties }) =>
+          Object.fromEntries(
+            Object.entries(properties).filter(([key]) => key.startsWith('failure_')),
+          ),
+        ),
+        [
+          {
+            failure_code: 'NOD_WSL_REQUIRED',
+            failure_wsl_code: 'HCS_E_SERVICE_NOT_AVAILABLE',
+            failure_exit_code: 4294967295,
+          },
+          {
+            failure_wsl_code: 'E_ACCESSDENIED',
+            failure_exit_code: 4294967295,
+            failure_step: 'import',
+          },
+        ],
+      );
+      assert.doesNotMatch(JSON.stringify(events()), /private-path/);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
 test('the installer hands its WSL install to the app and markers without a trigger stay silent', async (t) => {
   for (const handoff of [false, true]) {
     const f = await runningDesktop(
@@ -2088,38 +2173,194 @@ test('the installer hands its WSL install to the app and markers without a trigg
 });
 
 test('a WSL install still waiting for a restart shows the restart step instead of installing again', async (t) => {
-  const f = await runningDesktop(
-    t,
-    async (resource, options) =>
-      new URL(resource).pathname === '/api/account' && options?.method === 'PATCH'
-        ? Response.json({ settings: { usageData: true } })
-        : Response.json({ ok: true }),
-    {
-      initialState: 'fresh',
-      platform: 'win32',
-      allowStart: true,
-      prepareRuntime: async () => {
-        throw Object.assign(new Error('Synthetic WSL missing'), { code: 'NOD_WSL_REQUIRED' });
+  for (const installerHandoff of [true, false]) {
+    let installs = 0;
+    const f = await runningDesktop(
+      t,
+      async (resource, options) =>
+        new URL(resource).pathname === '/api/account' && options?.method === 'PATCH'
+          ? Response.json({ settings: { usageData: true } })
+          : Response.json({ ok: true }),
+      {
+        initialState: 'fresh',
+        platform: 'win32',
+        allowStart: true,
+        installWsl: async () => {
+          installs++;
+        },
+        prepareRuntime: async () => {
+          throw Object.assign(new Error('Synthetic WSL missing'), { code: 'NOD_WSL_REQUIRED' });
+        },
       },
-    },
-  );
-  try {
-    await mkdir(f.profileRoot, { recursive: true });
-    await writeFile(join(dirname(dirname(f.profileRoot)), 'wsl-installer.json'), '{}');
-    await f.storage.store.save({ welcome: { usageData: true, continued: true } });
-    await f.launch();
-    await f.prepare();
-    await waitFor(
-      () => {
-        assert.equal(f.status().runtime?.phase, 'error');
-        assert.equal(f.status().runtime?.needsWsl, false);
-      },
-      { attempts: 80, interval: 10 },
     );
-    const log = await readFile(join(f.profileRoot, 'logs', 'startup.log'), 'utf8').catch(() => '');
-    assert.doesNotMatch(log, /WSL install failed/);
-  } finally {
-    await f.close();
+    try {
+      await mkdir(f.profileRoot, { recursive: true });
+      if (installerHandoff)
+        await writeFile(join(dirname(dirname(f.profileRoot)), 'wsl-installer.json'), '{}');
+      await f.storage.store.save({ welcome: { usageData: true, continued: true } });
+      await f.launch();
+      await f.prepare();
+      await waitFor(
+        () => {
+          assert.equal(f.status().runtime?.phase, 'error');
+          assert.equal(f.status().runtime?.needsWsl, false);
+          assert.match(f.status().runtime?.message ?? '', /^Restart your PC/);
+          assert.deepEqual(
+            JSON.parse(
+              JSON.stringify(
+                f.children[0].sent.filter((message) => message.type === 'nod-runtime').at(-1)
+                  ?.error,
+              ),
+            ),
+            { code: 'NOD_WSL_REQUIRED', message: f.status().runtime.message },
+          );
+        },
+        { attempts: 80, interval: 10 },
+      );
+      assert.equal(installs, installerHandoff ? 0 : 1);
+      const log = await readFile(join(f.profileRoot, 'logs', 'startup.log'), 'utf8').catch(
+        () => '',
+      );
+      assert.doesNotMatch(log, /WSL install failed/);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test('a failed WSL install names the Windows exit code and offers Install WSL again', async (t) => {
+  for (const exitCode of [1, 1223, undefined]) {
+    let installs = 0;
+    const f = await runningDesktop(
+      t,
+      async (resource, options) =>
+        new URL(resource).pathname === '/api/account' && options?.method === 'PATCH'
+          ? Response.json({ settings: { usageData: true } })
+          : Response.json({ ok: true }),
+      {
+        initialState: 'fresh',
+        platform: 'win32',
+        allowStart: true,
+        prompt: async () => ({ response: 0 }),
+        installWsl: async () => {
+          installs++;
+          throw Object.assign(new Error('Nod runtime command failed (synthetic).'), { exitCode });
+        },
+        prepareRuntime: async () => {
+          throw Object.assign(new Error('Synthetic WSL missing'), { code: 'NOD_WSL_REQUIRED' });
+        },
+      },
+    );
+    try {
+      await f.storage.store.save({ welcome: { usageData: true, continued: true } });
+      await f.launch();
+      await f.prepare();
+      await waitFor(
+        () => {
+          assert.equal(installs, 1);
+          const runtime = f.status().runtime;
+          assert.equal(runtime?.phase, 'error');
+          assert.equal(runtime?.needsWsl, true);
+          assert.match(
+            runtime?.message ?? '',
+            exitCode === 1223
+              ? /^WSL wasn’t installed because the Windows administrator prompt was cancelled\. Select Install WSL to try again\.$/
+              : exitCode === 1
+                ? /^Windows couldn’t install WSL \(exit code 1\)\. Select Install WSL to try again\./
+                : /^Windows couldn’t install WSL\. Select Install WSL to try again\./,
+          );
+          assert.deepEqual(
+            JSON.parse(
+              JSON.stringify(
+                f.children[0].sent.filter((message) => message.type === 'nod-runtime').at(-1)
+                  ?.error,
+              ),
+            ),
+            { code: 'NOD_WSL_REQUIRED', message: runtime.message },
+          );
+        },
+        { attempts: 80, interval: 10 },
+      );
+      const engine = f.windows.find((window) => window.url?.startsWith('http://'));
+      assert.ok(engine);
+      await assert.rejects(
+        f.handlers.get('nod:runtime:install-wsl')({
+          sender: engine.webContents,
+          senderFrame: engine.webContents.mainFrame,
+        }),
+        /synthetic/,
+      );
+      assert.equal(installs, 2);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test('a WSL install that still has no hypervisor after a restart stops offering Install WSL', async (t) => {
+  for (const wslCode of ['HCS_E_HYPERV_NOT_INSTALLED', 'HCS_E_SERVICE_NOT_AVAILABLE']) {
+    const blocked = wslCode === 'HCS_E_HYPERV_NOT_INSTALLED';
+    let installs = 0;
+    let attempts = 0;
+    const f = await runningDesktop(
+      t,
+      async (resource, options) =>
+        new URL(resource).pathname === '/api/account' && options?.method === 'PATCH'
+          ? Response.json({ settings: { usageData: true } })
+          : Response.json({ ok: true }),
+      {
+        initialState: 'fresh',
+        platform: 'win32',
+        allowStart: true,
+        installWsl: async () => {
+          installs++;
+        },
+        prepareRuntime: async () => {
+          attempts++;
+          throw Object.assign(new Error('Synthetic WSL start failure'), {
+            code: 'NOD_WSL_REQUIRED',
+            wslCode,
+          });
+        },
+      },
+    );
+    const settled = (count) =>
+      waitFor(
+        () => {
+          assert.equal(attempts, count);
+          assert.equal(f.status().runtime?.phase, 'error');
+          assert.equal(f.status().runtime?.needsWsl, !blocked);
+          if (blocked) {
+            assert.match(f.status().runtime?.message ?? '', /^WSL is installed.*virtualization/);
+            assert.equal(
+              f.children[0].sent.filter((message) => message.type === 'nod-runtime').at(-1)?.error
+                ?.message,
+              f.status().runtime.message,
+            );
+          }
+        },
+        { attempts: 80, interval: 10 },
+      );
+    try {
+      await mkdir(f.profileRoot, { recursive: true });
+      await writeFile(
+        join(f.profileRoot, 'wsl-install.json'),
+        JSON.stringify({
+          requestedAt: '2020-01-01T10:00:00.000Z',
+          installedAt: '2020-01-01T10:05:00.000Z',
+          trigger: 'manual',
+        }),
+      );
+      await f.storage.store.save({ welcome: { usageData: true, continued: true } });
+      await f.launch();
+      await f.prepare();
+      await settled(1);
+      await f.prepare({ retry: true });
+      await settled(2);
+      assert.equal(installs, 0);
+    } finally {
+      await f.close();
+    }
   }
 });
 

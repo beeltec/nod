@@ -20,8 +20,8 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { choiceAnswerText, splitQuestion } from '../../shared/answer-choices';
 import type { Activity, Message } from '../../shared/contracts';
-import { describeModelFailure } from '../../shared/model-quota';
-import { ModelFailureCard } from './model-failure';
+import { describeModelFailure, modelFailureAlternative } from '../../shared/model-quota';
+import { ModelFailureCard, type ModelRecovery } from './model-failure';
 import { LiveLine } from './live-line';
 import { reactionEmoji } from '../../shared/emoji';
 import {
@@ -72,6 +72,9 @@ import { copyContent, selectedText } from '../lib/clipboard';
 
 const BugReportCard = lazy(() =>
   import('./bug-report-card').then((m) => ({ default: m.BugReportCard })),
+);
+const BugReportNotice = lazy(() =>
+  import('./bug-report-card').then((m) => ({ default: m.BugReportNotice })),
 );
 const ScheduleRunTrack = lazy(() =>
   import('./schedule-run').then((m) => ({ default: m.ScheduleRunTrack })),
@@ -393,6 +396,7 @@ export const MessageBubble = memo(function MessageBubble({
   arriving = false,
   onReply,
   onRetry,
+  modelRecovery,
   onAnswer,
   onDismiss,
   answersDisabled,
@@ -423,6 +427,7 @@ export const MessageBubble = memo(function MessageBubble({
   arriving?: boolean;
   onReply?(quote?: string): void;
   onRetry?(): void;
+  modelRecovery?: ModelRecovery;
   onAnswer?: AnswerChoicesProps['onAnswer'];
   onDismiss?(): Promise<boolean>;
   answersDisabled?: boolean;
@@ -967,6 +972,13 @@ export const MessageBubble = memo(function MessageBubble({
     !run && message.role === 'assistant' && message.streamId?.startsWith('model-failure:')
       ? describeModelFailure(message.text)
       : undefined;
+  const unexpectedError =
+    !run &&
+    message.role === 'assistant' &&
+    message.streamId?.startsWith('failure:') &&
+    message.presentation?.type === 'bug-report'
+      ? message.presentation
+      : undefined;
   return (
     <article
       ref={articleElement}
@@ -986,13 +998,34 @@ export const MessageBubble = memo(function MessageBubble({
             <ScheduleRunTrack run={run} />
           </Suspense>
         )}
-        {modelFailure && <ModelFailureCard failure={modelFailure} />}
+        {modelFailure && (
+          <ModelFailureCard
+            failure={modelFailure}
+            alternative={
+              modelRecovery?.alternative ? undefined : modelFailureAlternative(message.text)
+            }
+            onRetry={modelRecovery?.tryAgain ?? (onRetry && !streaming ? onRetry : undefined)}
+            useAlternative={modelRecovery?.alternative}
+            retryDisabled={answersDisabled || modelRecovery?.disabled}
+          />
+        )}
+        {unexpectedError && (
+          <Suspense fallback={null}>
+            <BugReportNotice
+              draftId={unexpectedError.draftId}
+              title={unexpectedError.title}
+              summary={unexpectedError.summary}
+              details={message.text}
+            />
+          </Suspense>
+        )}
         <div
           className="message-row"
           hidden={
             run?.outcome === 'failed' ||
             (run && message.text === scheduleRunText(run)) ||
             Boolean(modelFailure) ||
+            Boolean(unexpectedError) ||
             !hasBubbleContent
           }
         >
@@ -1107,6 +1140,7 @@ export const MessageBubble = memo(function MessageBubble({
                 (!outsideCard || cardInRow) &&
                 message.presentation.type !== 'apps' &&
                 message.presentation.type !== 'schedule-run' &&
+                !unexpectedError &&
                 (message.presentation.type === 'bug-report' ? (
                   <Suspense fallback={null}>
                     <BugReportCard
@@ -1258,7 +1292,7 @@ export const MessageBubble = memo(function MessageBubble({
             )}
           </div>
         </div>
-        {onRetry && !streaming && (
+        {onRetry && !streaming && !modelFailure && (
           <div className="message-retry">
             <Button
               type="button"

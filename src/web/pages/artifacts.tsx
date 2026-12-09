@@ -186,13 +186,14 @@ export function Artifacts() {
   );
   const [more, setMore] = useState<{
     filter: string;
+    from?: string;
     artifacts: ArtifactEntry[];
     next?: string;
   } | null>(null);
   const current = useRef(filter);
   const removed = useRef(new Set<string>());
   current.current = filter;
-  const loaded = more?.filter === filter ? more : null;
+  const loaded = more?.filter === filter && more.from === data?.next ? more : null;
   const older = loaded?.artifacts ?? [];
   const next = loaded ? loaded.next : data?.next;
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -254,6 +255,7 @@ export function Artifacts() {
       if (current.current !== filter) return;
       setMore({
         filter,
+        from: loaded ? loaded.from : data?.next,
         artifacts: [...older, ...result.artifacts].filter(
           (entry) => !removed.current.has(entry.id),
         ),

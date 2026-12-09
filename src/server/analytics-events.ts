@@ -109,7 +109,24 @@ export const analyticsEvent = z.discriminatedUnion('event', [
   z
     .object({
       event: z.literal('model_setup_completed'),
-      properties: z.object({ provider: analyticsModelProvider, model: analyticsModel }).strict(),
+      properties: z
+        .object({
+          provider: analyticsModelProvider,
+          model: analyticsModel,
+          check_failed: z.boolean().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      event: z.literal('model_check_failed'),
+      properties: z
+        .object({
+          provider: analyticsModelProvider,
+          alternative_offered: z.boolean(),
+        })
+        .strict(),
     })
     .strict(),
   z

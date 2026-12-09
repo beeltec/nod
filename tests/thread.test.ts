@@ -13316,6 +13316,28 @@ test(
                 /retry delay is about 24 hours\. Check its daily limit or choose another model\./,
             },
             {
+              prompt: 'model-minute-quota-fixture',
+              error:
+                prefix +
+                JSON.stringify({
+                  error: {
+                    code: 429,
+                    status: 'RESOURCE_EXHAUSTED',
+                    message: 'You exceeded your current quota.',
+                    details: [
+                      {
+                        quotaId: 'GenerateContentInputTokensPerModelPerMinute-FreeTier',
+                        retryDelay: '57s',
+                      },
+                    ],
+                  },
+                }),
+              reason: /You exceeded your current quota\./,
+              code: /GenerateContentInputTokensPerModelPerMinute-FreeTier/,
+              advice:
+                /limit of input tokens per minute\. The provider's retry delay is about 57 seconds\. Wait and try again, shorten the conversation, or choose another model\./,
+            },
+            {
               prompt: 'model-daily-quota-message-fixture',
               error: prefix + 'HTTP 429: Daily quota exceeded; retryDelay: 30s',
               reason: /Daily quota exceeded/,

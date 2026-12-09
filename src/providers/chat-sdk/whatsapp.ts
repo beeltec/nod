@@ -27,7 +27,7 @@ import type {
 } from '../../ports/messaging.ts';
 import type { ChannelLinkStatus } from '../../shared/contracts.ts';
 import { contactAttachment, locationAttachment } from './content.ts';
-import { canDeliverWhatsAppLiteral, whatsappText } from './format.ts';
+import { whatsappText } from './format.ts';
 import { contactCards, sharedLocation } from '../../shared/channel-content.ts';
 import { errorCode } from '../../shared/error-code.ts';
 
@@ -109,13 +109,13 @@ export function createWhatsAppLinkedTransport(options: {
   const sentIds = new Set<string>();
   const incoming: InboundMessage[] = [];
   const reactions: InboundReaction[] = [];
-  const pairings: ChannelPairingRequest[] = [];
+  const pending: Array<{ message: WAMessage; socket: Socket }> = [];
+  let pairing: ChannelPairingRequest | undefined;
   let inputListener: (() => void) | undefined;
   let allowedNumber = options.allowedNumber;
   let allowedLid = options.allowedLid;
   let otherPhone = allowedNumber ?? allowedLid;
   let received = Promise.resolve();
-  let queued = 0;
   const drops = new Map<string, { at: number; suppressed: number }>();
   const channel: MessagingChannel = {
     id: 'whatsapp',
@@ -131,6 +131,8 @@ export function createWhatsAppLinkedTransport(options: {
     const code = errorCode(cause);
     if (code) error += ` Error code: ${code}.`;
     halted = true;
+    pending.length = 0;
+    pairing = undefined;
     channel.available = false;
     state = {
       state: next,
@@ -345,7 +347,7 @@ export function createWhatsAppLinkedTransport(options: {
       },
     ];
   }
-  async function intake(message: WAMessage, current: Socket) {
+  async function intake(message: WAMessage, current: Socket, allowPairing: boolean) {
     if (closed || halted || socket !== current || !identity()) return;
     const id = message.key.id;
     const at = Number(message.messageTimestamp) * 1000 || Date.now();
@@ -360,8 +362,8 @@ export function createWhatsAppLinkedTransport(options: {
       const code = /^[A-Za-z0-9_-]{32}$/.exec(
         (content?.conversation ?? content?.extendedTextMessage?.text ?? '').trim(),
       )?.[0];
-      if (!code || pairings.length >= 10) return drop('not_owner', message);
-      pairings.push({
+      if (!code || !allowPairing) return drop('not_owner', message);
+      pairing = {
         channelId: 'whatsapp',
         accountId: channel.accountId!,
         senderId: source.stranger,
@@ -370,7 +372,7 @@ export function createWhatsAppLinkedTransport(options: {
         threadId: source.jid,
         code,
         sentAt: new Date(at),
-      });
+      };
       inputListener?.();
       return;
     }
@@ -427,6 +429,20 @@ export function createWhatsAppLinkedTransport(options: {
       ...(files.length ? { attachments: files } : {}),
     });
     inputListener?.();
+  }
+  function readPending(allowPairing = true) {
+    received = received
+      .then(async () => {
+        while (!closed && !halted && !pairing && pending.length) {
+          const next = pending.shift()!;
+          await intake(next.message, next.socket, allowPairing);
+        }
+      })
+      .catch((cause) => {
+        if (!closed && !halted)
+          stop('failed', 'Nod could not read a WhatsApp message. Select Reconnect.', cause);
+      });
+    return received;
   }
   async function connect() {
     if (closed || halted) return;
@@ -489,21 +505,12 @@ export function createWhatsAppLinkedTransport(options: {
       if (closed || halted || socket !== current) return;
       if (event.requestId && event.type !== 'notify')
         return drop('resend_ignored', event.messages[0]);
-      const messages = event.messages.slice(0, Math.max(0, 1000 - queued));
+      const idle = !pending.length && !pairing;
+      const messages = event.messages.slice(0, Math.max(0, 1000 - pending.length));
       if (messages.length < event.messages.length)
         drop('queue_full', event.messages[messages.length]);
-      queued += messages.length;
-      received = received
-        .then(async () => {
-          for (const message of messages) await intake(message, current);
-        })
-        .catch((cause) => {
-          if (!closed && !halted)
-            stop('failed', 'Nod could not read a WhatsApp message. Select Reconnect.', cause);
-        })
-        .finally(() => {
-          queued -= messages.length;
-        });
+      for (const message of messages) pending.push({ message, socket: current });
+      if (idle && messages.length) void readPending();
     });
     current.ev.on('connection.update', (update) => {
       if (closed || halted || socket !== current) return;
@@ -707,9 +714,6 @@ export function createWhatsAppLinkedTransport(options: {
       throw new Error('The WhatsApp target is unavailable.');
   };
   return {
-    canDeliverLiteral({ channelId, text, literal }) {
-      return channelId === 'whatsapp' && canDeliverWhatsAppLiteral(text, literal);
-    },
     get channels() {
       return [channel];
     },
@@ -732,9 +736,13 @@ export function createWhatsAppLinkedTransport(options: {
     async poll(accept, pair, react) {
       await start();
       await received;
-      while (!closed && !halted && pairings.length) {
-        await pair?.(pairings[0]);
-        pairings.shift();
+      if (!closed && !halted && !pairing && pending.length) await readPending();
+      let attempts = 0;
+      while (!closed && !halted && pairing) {
+        await pair?.(pairing);
+        pairing = undefined;
+        attempts++;
+        await readPending(attempts < 10);
       }
       while (!closed && !halted && incoming.length) {
         await accept(incoming[0]);
@@ -888,6 +896,8 @@ export function createWhatsAppLinkedTransport(options: {
       clearTimeout(reconnect);
       clearTimeout(expiry);
       lifetime.abort();
+      pending.length = 0;
+      pairing = undefined;
       incoming.length = 0;
       reactions.length = 0;
       try {
@@ -936,6 +946,8 @@ export function createWhatsAppLinkedTransport(options: {
       await writes;
       await received;
       await session?.close();
+      pending.length = 0;
+      pairing = undefined;
       incoming.length = 0;
       reactions.length = 0;
     },

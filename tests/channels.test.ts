@@ -32,6 +32,7 @@ import {
 } from '../src/providers/elevenlabs/speech.ts';
 import { createLocalSpeechProvider } from '../src/providers/local-speech/index.ts';
 import { decodeLocalAudio } from '../src/providers/local-speech/audio.ts';
+import { encodeOggOpus } from '../src/providers/local-speech/ogg-opus.ts';
 import { phonemizeSpeech } from '../src/providers/local-speech/phonemizer.ts';
 import {
   createOpenRouterSpeechProvider,
@@ -670,111 +671,6 @@ const fixtureEnv = {
   WHATSAPP_POLICY_CONFIRMED: 'true',
 };
 
-function describeChannelSchedule(
-  transport: MessagingTransport,
-  channel: string,
-  title: string,
-  prompt: string,
-) {
-  const definition = {
-    title,
-    prompt,
-    kind: 'recurring',
-    cron: '0 15 * * *',
-    timeZone: 'UTC',
-    enabled: true,
-  };
-  return createCommunication({
-    pool: { query: async () => ({ rows: [] }) } as unknown as pg.Pool,
-    ownerId: 'synthetic-owner',
-    canDeliverLiteral: (channelId, text, literal) =>
-      transport.canDeliverLiteral?.({ channelId, text, literal }) ?? false,
-    review: async (_instructions, value) =>
-      Object(value).purpose === 'confirmation_review'
-        ? { valid: true }
-        : { text: 'Create this schedule?', action: 'Create schedule' },
-  }).describe({
-    turn: { threadId: 'synthetic-thread', turnId: 'synthetic-turn' },
-    channel,
-    action: 'NOD_schedule_create',
-    args: { ...definition },
-    details: { scheduleDefinition: definition },
-  });
-}
-
-test('channel transports check literal instructions against their actual formatting and split rules', async (t) => {
-  const sdk = createChatSdkTransport({} as pg.Pool, fixtureEnv);
-  const linked = createWhatsAppLinkedTransport({
-    store: {
-      open: async () => {
-        throw new Error('This check must not open a linked account.');
-      },
-    },
-  });
-  const combined = combineMessagingTransports(sdk, linked);
-  for (const [literal, telegram, whatsapp] of [
-    [
-      'Review boîte@example.test.\n    Never send email.\nKeep [source](https://records.example.test/item) and `data`.',
-      true,
-      true,
-    ],
-    [
-      `${'a'.repeat(3600)}\n[Source](https://records.example.test/item)\n    Never send email.`,
-      false,
-      true,
-    ],
-    [
-      `${'a'.repeat(4200)}\n[Source](https://records.example.test/item)\n    Never send email.`,
-      false,
-      false,
-    ],
-    ['Keep ``` as literal text. Never send email.', true, false],
-    ['Keep {{emoji:smile}} as literal text.', false, false],
-  ] as const) {
-    const fence = literal.includes('```') ? '````' : '```';
-    const text = `Instruction:\n\n${fence}\n${literal}\n${fence}\n\nCreate this schedule?`;
-    assert.equal(sdk.canDeliverLiteral!({ channelId: 'telegram', text, literal }), telegram);
-    assert.equal(sdk.canDeliverLiteral!({ channelId: 'whatsapp', text, literal }), whatsapp);
-    assert.equal(linked.canDeliverLiteral!({ channelId: 'whatsapp', text, literal }), whatsapp);
-    assert.equal(combined.canDeliverLiteral!({ channelId: 'whatsapp', text, literal }), whatsapp);
-    assert.equal(combined.canDeliverLiteral!({ channelId: 'telegram', text, literal }), telegram);
-    assert.equal(combined.canDeliverLiteral!({ channelId: 'unknown', text, literal }), false);
-  }
-  const literal = 'Keep *these literal markers* unchanged. Never send email.';
-  for (const [title, telegram, whatsapp] of [
-    ['Synthetic review', true, true],
-    ['{{emoji:smile}}', false, false],
-    ['```', true, false],
-  ] as const) {
-    await t.test(`checked title ${JSON.stringify(title)} preserves its channel facts`, async () => {
-      const { question: text } = await describeChannelSchedule(sdk, 'web', title, literal);
-      assert.equal(linked.canDeliverLiteral!({ channelId: 'whatsapp', text, literal }), whatsapp);
-      for (const transport of [sdk, combined]) {
-        assert.equal(
-          transport.canDeliverLiteral!({ channelId: 'telegram', text, literal }),
-          telegram,
-        );
-        assert.equal(
-          transport.canDeliverLiteral!({ channelId: 'whatsapp', text, literal }),
-          whatsapp,
-        );
-      }
-    });
-  }
-  const block = `\`\`\`\n${literal}\n\`\`\``;
-  for (const text of [
-    `${block}\n\n> \`\`\`\n> Extra instruction\n> \`\`\``,
-    `${block}\n\n- Nested instruction:\n\n  \`\`\`\n  Extra instruction\n  \`\`\``,
-    `> \`\`\`\n> ${literal}\n> \`\`\``,
-  ]) {
-    await t.test('the sole literal block must be at the root with no nested extra block', () => {
-      for (const channelId of ['telegram', 'whatsapp'])
-        assert.equal(sdk.canDeliverLiteral!({ channelId, text, literal }), false);
-      assert.equal(linked.canDeliverLiteral!({ channelId: 'whatsapp', text, literal }), false);
-    });
-  }
-});
-
 test(
   'WhatsApp links privately, admits its own chat and linked phone, fences echoes across restart, and reconnects without repeating sends',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 30_000, concurrency: true },
@@ -1195,34 +1091,6 @@ test(
               (sent[0].quoted as { message: { conversation: string } }).message.conversation,
               'Fixture task question',
             );
-            const schedulePrompt =
-              'Review boîte@example.test.\n    Never send email or change a source.';
-            const { question: scheduleQuestion } = await describeChannelSchedule(
-              transport,
-              'whatsapp',
-              'Synthetic daily review',
-              schedulePrompt,
-            );
-            const beforeSchedule = sent.length;
-            await transport.post({
-              channelId: 'whatsapp',
-              accountId,
-              threadId: jid,
-              text: scheduleQuestion,
-              replyToMessageId: 'task-prompt',
-              replyToText: 'Fixture task question',
-            });
-            assert.equal(sent.length, beforeSchedule + 1);
-            assert.ok(String(sent.at(-1)!.content.text).includes(schedulePrompt));
-            assert.ok(
-              String(sent.at(-1)!.content.text).includes('Schedule: Synthetic daily review'),
-            );
-            assert.equal((sent.at(-1)!.quoted as { key: { id: string } }).key.id, 'task-prompt');
-            await assert.rejects(
-              describeChannelSchedule(transport, 'whatsapp', '```', schedulePrompt),
-              /cannot show the complete schedule confirmation in this channel/,
-            );
-            assert.equal(sent.length, beforeSchedule + 1);
             for (const [file, kind] of [
               [
                 audioFile('reply.wav', 'audio/wav', Buffer.from('RIFF\0\0\0\0WAVEfmt ')),
@@ -1619,6 +1487,9 @@ test('Telegram voice, contact and location replies still send when the message t
     for (const [text, file] of [
       ['hello'],
       ['', attachment('reply.ogg', 'audio/ogg', 'OggS synthetic voice')],
+      ['short reply', attachment('reply.mp3', 'Audio/MPEG', 'ID3 synthetic mp3 voice')],
+      ['', attachment('clip.aac', 'audio/aac', 'synthetic aac audio')],
+      ['', attachment('mislabelled.ogg', 'audio/ogg', 'RIFF\x24\x00\x00\x00WAVEfmt ')],
       [
         '',
         attachment(
@@ -1645,7 +1516,7 @@ test('Telegram voice, contact and location replies still send when the message t
       ],
     ] as const) {
       const sent = await send(text, ...(file ? [file] : []));
-      assert.equal(sent.id, `123456:${nextId}`);
+      assert.equal(sent.ids?.at(-1) ?? sent.id, `123456:${nextId}`);
     }
   } finally {
     globalThis.fetch = original;
@@ -1653,6 +1524,10 @@ test('Telegram voice, contact and location replies still send when the message t
   assert.deepEqual(delivered, [
     'sendMessage',
     'sendVoice',
+    'sendMessage',
+    'sendVoice',
+    'sendAudio',
+    'sendAudio',
     'sendContact',
     'sendLocation',
     'sendVenue',
@@ -3839,7 +3714,9 @@ test('on-device speech starts only when enabled, isolates the worker environment
   await Promise.all([cancelled, queued, stopped]);
   assert.equal(children[0].signalCode, 'SIGKILL');
   assert.equal(children.length, 1);
-  assert.equal((await provider.synthesize('Synthetic new reply.')).mimeType, 'audio/wav');
+  const synthesized = await provider.synthesize('Synthetic new reply.');
+  assert.equal(synthesized.mimeType, 'audio/ogg');
+  assert.equal(synthesized.fileName, 'reply.ogg');
   assert.equal(children.length, 2);
   await assert.rejects(service.synthesize('Synthetic worker exit.'), (error: unknown) => {
     assert.equal((error as { statusCode?: number }).statusCode, 400);
@@ -3944,6 +3821,7 @@ const cache = process.argv[3];
 const require = createRequire(workerPath);
 const hf = await import(pathToFileURL(require.resolve('@huggingface/transformers')));
 const { phonemizeSpeech } = await import(new URL('./phonemizer.ts', pathToFileURL(workerPath)));
+const { encodeOggOpus } = await import(new URL('./ogg-opus.ts', pathToFileURL(workerPath)));
 const tokenizer = new hf.PreTrainedTokenizer({
   model: { type: 'WordLevel', vocab: { '[UNK]': 0 }, unk_token: '[UNK]' },
   added_tokens: [], normalizer: null, post_processor: null, decoder: null,
@@ -3966,7 +3844,7 @@ const modules = {
   'node:crypto': { createHash }, 'node:fs/promises': fs, 'node:path': path,
   '@huggingface/transformers': {
     env: { backends: { onnx: {} } }, pipeline: async () => ({}),
-    RawAudio: hf.RawAudio, Tensor: hf.Tensor,
+    Tensor: hf.Tensor,
     AutoTokenizer: { from_pretrained: async () => tokenizer },
     StyleTextToSpeech2Model: { from_pretrained: async () => async () => {
       inferenceCalls++;
@@ -3977,6 +3855,7 @@ const modules = {
   '@pedrobef/vozz/g2p': { phonemize: () => { throw new Error('unused language'); } },
   './phonemizer.ts': { phonemizeSpeech }, './models.ts': { localSpeechModels: [] },
   './audio.ts': { decodeLocalAudio: () => { throw new Error('unused decoder'); } },
+  './ogg-opus.ts': { encodeOggOpus },
   './cache.ts': { localSpeechCacheMarker: '{}', localTranscriptionCacheMarker: '{}', matchesSpeechFile: async () => true, verifySpeechCache: async () => true },
 };
 await worker.link(async (specifier) => {
@@ -4052,19 +3931,34 @@ try {
   assert.equal(result.exitCode, 0, result.stderr);
 });
 
-test('local speech exports chunked audio as WAV and finds the silence token without loading a model', async () => {
-  const { RawAudio, PreTrainedTokenizer } = await import('@huggingface/transformers');
+test('local speech encodes OGG/Opus audio and finds the silence token without loading a model', async () => {
+  const { PreTrainedTokenizer } = await import('@huggingface/transformers');
   const samples = Float32Array.from(
     { length: 24000 },
     (_, index) => Math.sin((index * 2 * Math.PI * 440) / 24000) * 0.25,
   );
-  const audio = new RawAudio([samples.subarray(0, 5000), samples.subarray(5000)], 24000);
-  assert.deepEqual(audio.data, samples);
-  const bytes = new Uint8Array(await audio.toBlob().arrayBuffer());
-  const decoded = await decodeLocalAudio(bytes, 'audio/wav');
-  assert.equal(decoded.length, 16000);
+  const bytes = encodeOggOpus(samples, 24000);
+  assert.equal(Buffer.from(bytes.subarray(0, 4)).toString('latin1'), 'OggS');
+  assert.equal(Buffer.from(bytes.subarray(28, 36)).toString('latin1'), 'OpusHead');
+  assert.equal(bytes[37], 1);
+  const decoded = await decodeLocalAudio(bytes, 'audio/ogg');
+  assert.ok(decoded.length >= 15000 && decoded.length <= 16500);
   const rms = Math.sqrt(decoded.reduce((sum, value) => sum + value * value, 0) / decoded.length);
-  assert.ok(rms > 0.17 && rms < 0.18);
+  assert.ok(rms > 0.15 && rms < 0.2);
+  assert.throws(() => encodeOggOpus(new Float32Array(0), 24000), RangeError);
+  const singleSample = encodeOggOpus(new Float32Array([0.5]), 24000);
+  assert.ok((await decodeLocalAudio(singleSample, 'audio/ogg')).length >= 1);
+  const nonFinite = encodeOggOpus(new Float32Array([Number.NaN, Infinity, -Infinity, 0.25]), 24000);
+  const decodedNonFinite = await decodeLocalAudio(nonFinite, 'audio/ogg');
+  assert.ok(decodedNonFinite.length >= 1);
+  assert.ok(decodedNonFinite.every((value) => Number.isFinite(value)));
+  const multiPageSamples = Float32Array.from(
+    { length: 24000 * 2 },
+    (_, index) => Math.sin((index * 2 * Math.PI * 330) / 24000) * 0.2,
+  );
+  const multiPage = encodeOggOpus(multiPageSamples, 24000);
+  const decodedMultiPage = await decodeLocalAudio(multiPage, 'audio/ogg');
+  assert.ok(decodedMultiPage.length >= 31000 && decodedMultiPage.length <= 33000);
   const tokenizer = new PreTrainedTokenizer(
     {
       model: {
@@ -5263,13 +5157,8 @@ test(
       await channels.drain();
       assert.equal((await pool.query('SELECT * FROM turns')).rowCount, 2);
       assert.equal((await pool.query('SELECT * FROM channel_inbox')).rowCount, 2);
-      const literal = 'Review boîte@example.test. Never send email.';
-      const literalQuestion = `Instruction:\n\n\`\`\`\n${literal}\n\`\`\`\n\nSave this schedule?`;
-      for (const row of (await pool.query('SELECT channel FROM turns')).rows) {
+      for (const row of (await pool.query('SELECT channel FROM turns')).rows)
         assert.match(row.channel, /^(telegram|whatsapp):[a-f0-9]{32}$/);
-        assert.equal(channels.canDeliverLiteral(row.channel, literalQuestion, literal), true);
-      }
-      assert.equal(channels.canDeliverLiteral('unknown:identity', literalQuestion, literal), false);
       await addReply(
         'channel:telegram:987:123456:10',
         'Finish [securely](/credentials/private-token), [approve payment](/payments/private-token) or [add a card](/vault?add=card).',
@@ -5579,136 +5468,6 @@ test(
       }
       assert.ok(rejectedFormatting.includes('markdown'));
       rejectMarkdown = false;
-      await t.test(
-        'a checked schedule keeps its full text through Telegram plain fallback',
-        async () => {
-          const prompt = [
-            'Review boîte@example.test.',
-            '    Keep this indentation and `literal values`.',
-            'Read https://records.example.test/item.',
-            'Final limit: never send email or change a source.',
-          ].join('\n');
-          const definition = {
-            title: 'Synthetic daily review',
-            prompt,
-            kind: 'recurring',
-            cron: '0 15 * * *',
-            timeZone: 'UTC',
-            enabled: true,
-          };
-          const sourceId = 'channel:telegram:987:123456:10';
-          const source = (
-            await pool.query(
-              'SELECT t.id,t.channel FROM turns t JOIN channel_inbox i ON i.turn_id=t.id WHERE i.source_id=$1',
-              [sourceId],
-            )
-          ).rows[0];
-          let wordingCalls = 0;
-          const communication = createCommunication({
-            pool,
-            ownerId: 'local-development',
-            canDeliverLiteral: channels.canDeliverLiteral,
-            review: async () => {
-              wordingCalls++;
-              return { text: 'Create this schedule?', action: 'Create schedule' };
-            },
-          });
-          const proposal = {
-            turn: { threadId, turnId: source.id },
-            channel: source.channel,
-            action: 'NOD_schedule_create',
-            args: { ...definition },
-            details: { scheduleDefinition: definition },
-          };
-          const { question } = await communication.describe(proposal);
-          const expected = markdownToPlainText(question);
-          assert.ok(expected.includes(prompt));
-          assert.ok(expected.includes(`Schedule: ${definition.title}`));
-          const before = sent.length;
-          const rejectedBefore = rejectedFormatting.length;
-          const replyTarget = (
-            await pool.query(
-              "SELECT message_id,provider_message_id FROM channel_outbox WHERE source_id=$1 AND state='sent' ORDER BY updated_at,message_id LIMIT 1",
-              [sourceId],
-            )
-          ).rows[0];
-          assert.ok(replyTarget);
-          rejectMarkdown = true;
-          const messageId = await addReply(sourceId, question);
-          await pool.query('UPDATE messages SET reply_to_message_id=$2 WHERE id=$1', [
-            messageId,
-            replyTarget.message_id,
-          ]);
-          await channels.drain();
-          rejectMarkdown = false;
-          const delivered = sent.slice(before);
-          assert.equal(delivered.length, 1);
-          assert.equal(rejectedFormatting.length, rejectedBefore + 1);
-          assert.equal(delivered[0]!.provider, 'telegram');
-          assert.equal(delivered[0]!.body.parse_mode, undefined);
-          assert.equal(delivered[0]!.body.text, expected);
-          assert.equal(
-            Object(delivered[0]!.body.reply_parameters).message_id,
-            Number(replyTarget.provider_message_id.split(':').at(-1)),
-          );
-          assert.deepEqual(
-            (
-              await pool.query(
-                'SELECT state,provider_message_ids FROM channel_outbox WHERE message_id=$1',
-                [messageId],
-              )
-            ).rows[0],
-            { state: 'sent', provider_message_ids: [`123456:${before + 101}`] },
-          );
-          assert.equal(wordingCalls, 1);
-          definition.title = '{{emoji:smile}}';
-          proposal.args.title = definition.title;
-          await assert.rejects(
-            communication.describe(proposal),
-            /cannot show the complete schedule confirmation in this channel/,
-          );
-          assert.equal(wordingCalls, 1);
-          assert.equal(sent.length, before + 1);
-        },
-      );
-      await t.test(
-        'a checked schedule keeps its literal instruction on WhatsApp cloud',
-        async () => {
-          await pool.query(
-            "UPDATE channel_inbox SET received_at=now() WHERE source_id='channel:whatsapp:555000:wamid.good'",
-          );
-          const prompt = 'Review boîte@example.test.\n    Never send email or change a source.';
-          const { question } = await describeChannelSchedule(
-            transport,
-            'whatsapp',
-            'Synthetic daily review',
-            prompt,
-          );
-          const before = sent.length;
-          const messageId = await addReply('channel:whatsapp:555000:wamid.good', question);
-          await channels.drain();
-          const delivered = sent.slice(before);
-          assert.equal(delivered.length, 1);
-          assert.equal(delivered[0]!.provider, 'whatsapp');
-          const text = String(Object(delivered[0]!.body.text).body);
-          assert.ok(text.includes(prompt));
-          assert.ok(text.includes('Schedule: Synthetic daily review'));
-          assert.deepEqual(
-            (
-              await pool.query(
-                'SELECT state,provider_message_ids FROM channel_outbox WHERE message_id=$1',
-                [messageId],
-              )
-            ).rows[0],
-            { state: 'sent', provider_message_ids: [`wamid.fixture-out-${before + 1}`] },
-          );
-          await assert.rejects(
-            describeChannelSchedule(transport, 'whatsapp', '```', prompt),
-            /cannot show the complete schedule confirmation in this channel/,
-          );
-          assert.equal(sent.length, before + 1);
-        },
-      );
       const family = '👩‍👩‍👧‍👦';
       const accented = 'e\u0301';
       const beforeUnicode = sent.length;
