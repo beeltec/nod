@@ -496,6 +496,18 @@ input[type='range']:disabled {
   gap: 24px;
   padding: 12px 0 24px;
 }
+.conversation-scroll > .conversation-column {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.conversation-scroll > .conversation-column > .messages {
+  flex: 1 0 auto;
+}
+.messages > .thinking:not([hidden]),
+.messages > :not(.thinking:not([hidden])) + .task-line {
+  margin-top: auto;
+}
 .message {
   display: flex;
   gap: 12px;

@@ -19,6 +19,8 @@ You can also ask Nod or any bot in chat, for example "Make me a bot called Penny
 
 Open a bot in the sidebar and write in its chat. Its questions, approvals and answers stay in that chat. A bot can start [tasks](/use/tasks/) and [schedules](/use/schedules/) like Nod, and their results come back to its chat. Nod stays at the top of the sidebar, and the bot with the newest message moves up to sit just below it. A dot marks a chat with new messages.
 
+Select the name at the top of a chat to open its panel. **Tasks** shows that chat's open tasks, the ones that need you first, how many it finished today, and its schedules. Select a task or schedule to open it in a window with its details and controls, **See all** for every task, or **Manage** for all of that chat's schedules and ideas for new ones. **Settings** has its model and instructions. The panel opens by itself the first time a chat gets a task or a schedule. While it's closed, the name at the top shows when a task is running or needs you.
+
 Bots don't hand work to each other. To ask a bot for something, write in its chat. `/clear` works in Nod's chat only.
 
 ## What each bot owns
@@ -35,7 +37,7 @@ Your apps, Vault, rules and settings are shared: bots use them with the same [ap
 
 ## Change a bot
 
-Select the name at the top of a bot's chat to open its settings: avatar, name, model and instructions. Select **Instructions** to read and edit them in full. To change only its name and avatar, right-click it in the sidebar and select **Edit nod**. An avatar is an emoji, or an image you upload or generate. You can also ask Nod or any bot in chat, for example "Rename Scout to Atlas", "Tell Penny to keep answers short", or "Pause Penny's Monday summary." Instructions guide a bot and never approve an action.
+Select the name at the top of a bot's chat to open its panel. Change its avatar or name at the top, and its model and instructions under **Settings**. Select **Instructions** to read and edit them in full. To change only its name and avatar, right-click it in the sidebar and select **Edit nod**. An avatar is an emoji, or an image you upload or generate. You can also ask Nod or any bot in chat, for example "Rename Scout to Atlas", "Tell Penny to keep answers short", or "Pause Penny's Monday summary." Instructions guide a bot and never approve an action.
 
 ## Remove a bot
 

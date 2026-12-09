@@ -8,7 +8,8 @@ type UiPreference =
   | 'nod.trace-open'
   | 'nod.trace-width'
   | `nod.feedback.discovery.${string}`
-  | `nod.feedback.report.${string}`;
+  | `nod.feedback.report.${string}`
+  | `nod.panel-first.${string}`;
 
 export function readUiPreference(key: UiPreference) {
   try {

@@ -21,6 +21,8 @@ export function BotChat({
   onFeedback,
   focusMessageId,
   onReturnToMemory,
+  requestedMessage,
+  onRequestHandled,
 }: {
   bot: Bot;
   ownerId: string;
@@ -34,6 +36,8 @@ export function BotChat({
   onFeedback?(): void;
   focusMessageId?: string;
   onReturnToMemory?(): void;
+  requestedMessage?: { id: string; text: string };
+  onRequestHandled?(id: string): void;
 }) {
   const [page, setPage] = useState<MessageHistoryPage | null>(
     () => loadedPages.get(bot.id) ?? null,
@@ -131,6 +135,8 @@ export function BotChat({
             initialFocusMessageId={focusMessageId}
             onReturnToMemory={onReturnToMemory}
             onFeedback={onFeedback}
+            requestedMessage={requestedMessage}
+            onRequestHandled={onRequestHandled}
           />
         </ChatBot.Provider>
       )}

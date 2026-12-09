@@ -13,7 +13,7 @@ import {
 import { TaskMark } from './task-mark';
 import { ChatBot, focusMessage } from '../lib/bots';
 import { createPortal } from 'react-dom';
-import { Copy, Check, CornerUpLeft, Ellipsis, SmilePlus } from './icons';
+import { CalendarClock, Copy, Check, CornerUpLeft, Ellipsis, SmilePlus } from './icons';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
@@ -281,6 +281,13 @@ export const MessageText = memo(function MessageText({
                 if (!connected(setup.href) && (bare || phrase === setup.label)) return null;
                 return <strong className="setup-phrase">{bare ? setup.label : children}</strong>;
               }
+              if (link.kind === 'navigation' && link.href === '/tasks')
+                return (
+                  <a href="/tasks" className="message-schedule-link">
+                    <CalendarClock size={14} aria-hidden="true" />
+                    View schedule
+                  </a>
+                );
               return (
                 <a
                   href={link.kind === 'external' ? href : link.href}

@@ -137,9 +137,10 @@ function TaskCommands({ id }: { id: string }) {
   );
 }
 
-export function TaskCard({ task }: { task: Task }) {
+export function TaskCard({ task, open }: { task: Task; open?: boolean }) {
   const headingId = useId();
-  const [expanded, setExpanded] = useState(false);
+  const [toggled, setExpanded] = useState(false);
+  const expanded = open || toggled;
   const [showActivity, setShowActivity] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -172,9 +173,10 @@ export function TaskCard({ task }: { task: Task }) {
         <button
           type="button"
           className="task-preview-head"
-          aria-expanded={expanded}
+          aria-expanded={open ? undefined : expanded}
           aria-controls={`${headingId}-body`}
           onClick={() => {
+            if (open) return;
             if (!expanded) captureAnalytics('task_action', { action: 'expand' });
             setExpanded(!expanded);
           }}
@@ -191,7 +193,7 @@ export function TaskCard({ task }: { task: Task }) {
               />
               {taskLabels[task.status]}
             </span>
-            {chevron}
+            {!open && chevron}
           </span>
           <span className="task-preview-line">
             <Markdown allowedElements={[]} unwrapDisallowed>

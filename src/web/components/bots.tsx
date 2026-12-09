@@ -1,6 +1,7 @@
 import {
   Suspense,
   createContext,
+  lazy,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -12,17 +13,14 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import type { Activity, Schedule } from '../../shared/contracts';
+import type { Activity, Schedule, Task } from '../../shared/contracts';
 import { botEmojis, botInstructionsLimit, botNameLimit } from '../../shared/bots';
 import { defaultNodClayAvatar, parseClayAvatar, pickBotClayAvatar } from '../../shared/clay-avatar';
 import { api, errorMessage } from '../lib/api';
 import { botActivity, botLine, botPath, type Bot } from '../lib/bots';
 import { clayAvailable, clayRoles, useClayAvailable } from '../lib/clay-avatar';
 import { useDateFormat } from '../lib/date-format';
-import { scheduleDate, scheduleLabel } from '../lib/schedules';
-import { schedulesPath } from '../lib/schedule-reconciliation';
-import { usePageData } from '../hooks/use-page-data';
-import { ChevronRight, Pencil, Plus, Settings, X } from './icons';
+import { ChevronRight, LoaderCircle, Pencil, Plus, Settings, X } from './icons';
 import { Tooltip } from './tooltip';
 import { NodModelName, BotModel } from './model-choices';
 import { NodAvatar, BotAvatar } from './bot-avatar';
@@ -40,6 +38,13 @@ import {
   Notice,
 } from './ui';
 import { EmojiCatalog } from './emoji-picker';
+import { Tabs } from './tabs';
+import { PanelWork, sortSchedules, sortWork, type WorkView } from './bot-work';
+import { usePageData } from '../hooks/use-page-data';
+import { schedulesPath } from '../lib/schedule-reconciliation';
+import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
+
+const WorkDialog = lazy(() => import('./work-dialog'));
 
 function plain(event: MouseEvent) {
   return !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0);
@@ -688,6 +693,21 @@ export function ChatTop({
             <NodAvatar size="sm" />
           )}
           <span className="chat-pill-name">{bot?.name ?? 'Nod'}</span>
+          {!panel.shown && (panel.needs > 0 || panel.running > 0) && (
+            <span className="chat-pill-work" data-needs={panel.needs > 0 || undefined}>
+              {panel.needs > 0 ? (
+                <>
+                  <span className="chat-pill-dot" aria-hidden="true" />
+                  {panel.needs === 1 ? 'Needs you' : `${panel.needs} need you`}
+                </>
+              ) : (
+                <>
+                  <LoaderCircle size={12} className="spin" aria-hidden="true" />
+                  {panel.running} running
+                </>
+              )}
+            </span>
+          )}
         </button>
       </h1>
       <div className="chat-top-tools" ref={toolsRef} />
@@ -1197,22 +1217,67 @@ function InstructionsDialog({ bot, onClose }: { bot: Bot; onClose(): void }) {
   );
 }
 
-const PanelContext = createContext<{ shown: boolean; toggle(): void }>({
+const PanelContext = createContext<{
+  shown: boolean;
+  toggle(): void;
+  needs: number;
+  running: number;
+}>({
   shown: false,
   toggle() {},
+  needs: 0,
+  running: 0,
 });
+
+function useFirstWork(
+  chat: string,
+  available: boolean,
+  taskIds: string[] | null,
+  scheduleIds: string[] | null,
+  onFirst: () => void,
+) {
+  const seen = useRef(new Map<string, Set<string>>());
+  const tasksKey = taskIds?.join() ?? null;
+  const schedulesKey = scheduleIds?.join() ?? null;
+  useEffect(() => {
+    if (!available) return;
+    const fresh = (kind: 'task' | 'schedule', ids: string[] | null) => {
+      if (!ids) return false;
+      const key = `${kind}:${chat}`;
+      const known = seen.current.get(key);
+      seen.current.set(key, new Set(ids));
+      const preference = `nod.panel-first.${kind}.${chat}` as const;
+      if (!known) {
+        if (ids.length) writeUiPreference(preference, 'seen');
+        return false;
+      }
+      if (readUiPreference(preference) || !ids.some((id) => !known.has(id))) return false;
+      writeUiPreference(preference, 'opened');
+      return true;
+    };
+    const task = fresh('task', taskIds);
+    const schedule = fresh('schedule', scheduleIds);
+    if (task || schedule) onFirst();
+  }, [chat, available, tasksKey, schedulesKey]);
+}
 
 export function PanelProvider({
   path,
   bot,
   available,
-  onNavigate,
+  ready,
+  tasks,
+  activity,
+  onAsk,
   children,
 }: {
   path: string;
   bot?: Bot;
   available: boolean;
-  onNavigate(path: string): void;
+  ready: boolean;
+  tasks: Task[];
+  activity: Activity[];
+  onAsk(text: string): void;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -1228,101 +1293,101 @@ export function PanelProvider({
     setLeavingFrom(undefined);
     setOpen(true);
   };
+  const schedules = usePageData<Schedule[]>(schedulesPath);
+  const work = sortWork(tasks, bot?.id);
+  const plans = schedules.data && sortSchedules(schedules.data, bot?.id);
+  useFirstWork(
+    bot?.id ?? 'nod',
+    available,
+    ready ? [...work.open, ...work.done].map((task) => task.id) : null,
+    plans ? [...plans.upcoming, ...plans.inactive].map((item) => item.id) : null,
+    () => {
+      setLeavingFrom(undefined);
+      setOpen(true);
+    },
+  );
+  const needs = work.open.filter(
+    (task) => task.status === 'needs_you' || task.status === 'failed',
+  ).length;
+  const [view, setView] = useState<WorkView | null>(null);
+  if (view && !available) setView(null);
+  useEffect(() => {
+    if (!available) return;
+    const openSchedules = (event: globalThis.MouseEvent) => {
+      const link =
+        event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[href]');
+      if (!link || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      if (!link.closest('.chat-page')) return;
+      const url = new URL(link.href);
+      if (url.origin !== window.location.origin || url.pathname !== '/tasks') return;
+      event.preventDefault();
+      setView({ kind: 'schedules' });
+    };
+    document.addEventListener('click', openSchedules, true);
+    return () => document.removeEventListener('click', openSchedules, true);
+  }, [available]);
   return (
-    <PanelContext.Provider value={{ shown, toggle }}>
+    <PanelContext.Provider value={{ shown, toggle, needs, running: work.open.length - needs }}>
       {children}
       {(shown || leavingFrom === path) && (
         <BotPanel
           bot={bot}
           closing={!shown}
-          onNavigate={onNavigate}
+          tasks={tasks}
+          dialogOpen={Boolean(view)}
+          onOpen={setView}
+          onAsk={onAsk}
           onClose={close}
           onClosed={() => setLeavingFrom(undefined)}
         />
       )}
-    </PanelContext.Provider>
-  );
-}
-
-function PanelSchedules({
-  botId,
-  onNavigate,
-  onClose,
-}: {
-  botId?: string;
-  onNavigate(path: string): void;
-  onClose(): void;
-}) {
-  const dateFormat = useDateFormat();
-  const { data, loading, error } = usePageData<Schedule[]>(schedulesPath);
-  const items = (data ?? []).filter((item) => (botId ? item.botId === botId : !item.botId));
-  return (
-    <div className="panel-section">
-      <div className="panel-section-head">
-        <span>Scheduled</span>
-        <a
-          href="/tasks"
-          className="panel-section-link"
-          onClick={(event) => {
-            if (!plain(event)) return;
-            event.preventDefault();
-            onClose();
-            onNavigate('/tasks');
-          }}
-        >
-          Manage
-        </a>
-      </div>
-      {error && !data ? (
-        <Notice kind="error">{error}</Notice>
-      ) : loading && !data ? (
-        <Loading label="Loading scheduled tasks…" />
-      ) : items.length > 0 ? (
-        <div className="panel-rows">
-          {items.map((item) => {
-            const timing =
-              item.kind === 'once'
-                ? item.runAt
-                  ? scheduleDate(item.runAt, item.timeZone, dateFormat)
-                  : 'One time'
-                : scheduleLabel(item.cron ?? '', dateFormat);
-            const meta = !item.enabled ? `Paused · ${timing}` : timing;
-            return (
-              <div key={item.id} className="panel-row panel-schedule-item">
-                <span className="panel-schedule-title">{item.title}</span>
-                <span className="panel-schedule-meta">{meta}</span>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <p className="panel-note">No scheduled tasks yet.</p>
+      {view && (
+        <Suspense fallback={null}>
+          <WorkDialog
+            view={view}
+            name={bot?.name ?? 'Nod'}
+            botId={bot?.id}
+            tasks={tasks}
+            activity={activity}
+            onView={setView}
+            onAsk={onAsk}
+            onClose={() => setView(null)}
+          />
+        </Suspense>
       )}
-    </div>
+    </PanelContext.Provider>
   );
 }
 
 export function BotPanel({
   bot,
   closing,
-  onNavigate,
+  tasks,
+  dialogOpen,
+  onOpen,
+  onAsk,
   onClose,
   onClosed,
 }: {
   bot?: Bot;
   closing: boolean;
-  onNavigate(path: string): void;
+  tasks: Task[];
+  dialogOpen: boolean;
+  onOpen(view: WorkView): void;
+  onAsk(text: string): void;
   onClose(): void;
   onClosed(): void;
 }) {
+  const [tab, setTab] = useState<'work' | 'settings'>('work');
   useEffect(() => {
+    if (dialogOpen) return;
     const key = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       onClose();
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, [onClose]);
+  }, [onClose, dialogOpen]);
   const close = (
     <Button variant="ghost" size="icon" aria-label="Close settings" onClick={onClose}>
       <X size={16} aria-hidden="true" />
@@ -1367,8 +1432,33 @@ export function BotPanel({
           </div>
         </div>
       </div>
-      <div className="panel-body">
-        {bot ? (
+      <Tabs
+        id="panel-tabs"
+        panelId="panel-body"
+        label={bot ? `${bot.name} panel` : 'Nod panel'}
+        className="panel-tabs"
+        items={[
+          { value: 'work', label: 'Tasks' },
+          { value: 'settings', label: 'Settings' },
+        ]}
+        value={tab}
+        onValueChange={setTab}
+      />
+      <div
+        className="panel-body"
+        id="panel-body"
+        role="tabpanel"
+        aria-labelledby={`panel-tabs-${tab}`}
+      >
+        {tab === 'work' ? (
+          <PanelWork
+            botId={bot?.id}
+            name={bot?.name ?? 'Nod'}
+            tasks={tasks}
+            onOpen={onOpen}
+            onAsk={onAsk}
+          />
+        ) : bot ? (
           <>
             <div className="panel-rows">
               <div className="panel-row">
@@ -1381,7 +1471,6 @@ export function BotPanel({
                 <InstructionsRow key={bot.id} bot={bot} />
               </div>
             </div>
-            <PanelSchedules botId={bot.id} onNavigate={onNavigate} onClose={onClose} />
           </>
         ) : (
           <>
@@ -1407,7 +1496,6 @@ export function BotPanel({
                 </div>
               </div>
             </div>
-            <PanelSchedules onNavigate={onNavigate} onClose={onClose} />
           </>
         )}
       </div>
