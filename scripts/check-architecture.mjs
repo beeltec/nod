@@ -21,7 +21,7 @@ const sourceRoot = resolve(root, 'src');
 const desktopRoot = resolve(root, 'desktop');
 const failures = [];
 const vendor =
-  /^(?:@earendil-works\/|@composio\/|@chat-adapter\/|@whiskeysockets\/|@1password\/|@modelcontextprotocol\/|@huggingface\/|@pedrobef\/|@spelling-creator\/|@audio\/|chat$|agent-browser$|posthog-node$|pi-web-access(?:\/|$))/;
+  /^(?:@earendil-works\/|@composio\/|@chat-adapter\/|@whiskeysockets\/|@1password\/|@modelcontextprotocol\/|@huggingface\/|@pedrobef\/|@spelling-creator\/|@audio\/|chat$|agent-browser$|posthog-node$|pi-web-access(?:\/|$)|imapflow(?:\/|$)|nodemailer(?:\/|$)|postal-mime(?:\/|$))/;
 
 function resolveLocal(fromFile, specifier) {
   if (!specifier.startsWith('.')) return null;
