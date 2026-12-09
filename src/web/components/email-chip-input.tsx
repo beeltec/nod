@@ -4,7 +4,7 @@ import {
   normalizeSenderRule,
   parseSenderEntries,
 } from '../../shared/email-policy';
-import { Globe, UserRound, X } from './icons';
+import { Globe, ShieldCheck, X } from './icons';
 import { Button } from './ui';
 
 interface ChipFeedback {
@@ -312,7 +312,7 @@ export function EmailChipInput({
                   data-pulse={pulsedEntry === entry ? 'true' : undefined}
                 >
                   {chipType === 'owner' ? (
-                    <UserRound size={12} aria-hidden="true" />
+                    <ShieldCheck size={12} aria-hidden="true" />
                   ) : chipType === 'domain' ? (
                     <Globe size={12} aria-hidden="true" />
                   ) : null}

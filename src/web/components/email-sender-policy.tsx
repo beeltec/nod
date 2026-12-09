@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import { classifyEmailSender } from '../../shared/email-policy';
 import { formatEmailPolicySummary, type EmailSenderPolicyDraft } from '../lib/email-channel';
 import { EmailChipInput } from './email-chip-input';
-import { CircleCheck, CircleSlash, UserRound, Users } from './icons';
+import { CircleCheck, CircleSlash, ShieldCheck, Users } from './icons';
 import { Input, Notice, Toggle, ToggleGroup } from './ui';
 
 export interface EmailSenderPolicyEditorProps {
@@ -39,7 +39,7 @@ export function EmailSenderPolicyEditor({
         <section className="email-section">
           <div className="email-section-heading">
             <span className="email-section-title">
-              <UserRound size={16} aria-hidden="true" />
+              <ShieldCheck size={16} aria-hidden="true" />
               Your email addresses
             </span>
             <span className="email-policy-badge" data-tone="owner">
@@ -157,7 +157,7 @@ export function EmailSenderPolicyEditor({
           <div aria-live="polite">
             {verdict && verdict.kind === 'owner' && (
               <div className="email-tester-verdict" data-verdict="owner">
-                <UserRound size={14} aria-hidden="true" />
+                <ShieldCheck size={14} aria-hidden="true" />
                 <strong>Owner · two-way chat</strong>
                 <span className="email-tester-rule">Matched your email: {verdict.matchedRule}</span>
               </div>

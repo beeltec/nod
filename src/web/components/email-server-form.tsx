@@ -480,7 +480,7 @@ export function EmailServerForm({
               required={!canKeepImapPassword}
               placeholder={
                 canKeepImapPassword
-                  ? 'Saved — leave blank to keep'
+                  ? 'Leave blank to keep'
                   : mode === 'edit'
                     ? 'Enter password for updated login'
                     : 'Mailbox password'
@@ -706,7 +706,7 @@ export function EmailServerForm({
                     required={!canKeepSmtpPassword}
                     placeholder={
                       canKeepSmtpPassword
-                        ? 'Saved — leave blank to keep'
+                        ? 'Leave blank to keep'
                         : mode === 'edit' && hadSavedSmtpPassword
                           ? 'Enter password for updated login'
                           : 'Relay password'
