@@ -86,8 +86,9 @@ const forwardedMarkerLine =
 const originalMessageMarkerLine = /^[ \t]*-{2,}\s*Original Message\s*-{2,}[ \t]*$/i;
 const forwardedMarkerInline =
   /(?:-{2,}\s*(?:Forwarded message|Weitergeleitete Nachricht|Message transf[eé]r[eé]|Mensaje reenviado)\s*-{2,}|Begin forwarded message:)/i;
+const quotedLine = /^\s*>/;
 const replyAttributionSingle =
-  /^[ \t]*(?:On\s+.+\s+wrote:|Am\s+.+\s+schrieb\s+.+:|Le\s+.+\s+a\s+[eé]crit\s*:|El\s+.+\s+escribi[oó]\s*:|Il\s+.+\s+ha\s+scritto\s*:)[ \t]*$/i;
+  /^[ \t]*(?:On\s+.+\s+wrote\s*:|Am\s+.+\s+schrieb(?:\s+[^:]+)?\s*:|Le\s+.+\s+a\s+[eé]crit\s*:|El\s+.+\s+escribi[oó]\s*:|Il\s+.+\s+ha\s+scritto\s*:)[ \t]*$/i;
 const replyAttributionPrefix = /^[ \t]*(?:On|Am|Le|El|Il)\s+.+/i;
 const replyAttributionSuffix =
   /(?:wrote|schrieb(?:\s+[^:]+)?|a\s+[eé]crit|escribi[oó]|ha\s+scritto)\s*:[ \t]*$/i;
@@ -318,12 +319,58 @@ function isSignatureContainer(element: HtmlElement): boolean {
   return classes.has('gmail_signature') || id === 'signature';
 }
 
+function trimTrailingReplyAttribution(chunks: string[]): string {
+  if (!chunks.length) return '';
+  let startIdx = chunks.length;
+  let tail = '';
+  while (startIdx > 0 && tail.length < 600) {
+    startIdx--;
+    tail = chunks[startIdx]! + tail;
+    const trimmed = tail.replace(/\s+$/, '');
+    const breaks = trimmed.match(/\n/g)?.length ?? 0;
+    if (breaks >= 3) break;
+  }
+  const lines = tail.split('\n');
+  let lastNonEmpty = lines.length - 1;
+  while (lastNonEmpty >= 0 && !lines[lastNonEmpty]!.trim()) {
+    lastNonEmpty--;
+  }
+  if (lastNonEmpty < 0) return chunks.slice(-16).join('').slice(-400);
+  const lastLine = lines[lastNonEmpty]!;
+  let cutLine = -1;
+  if (replyAttributionSingle.test(lastLine)) {
+    cutLine = lastNonEmpty;
+  } else if (replyAttributionSuffix.test(lastLine)) {
+    cutLine = lastNonEmpty;
+    if (lastNonEmpty >= 1 && replyAttributionPrefix.test(lines[lastNonEmpty - 1]!)) {
+      cutLine = lastNonEmpty - 1;
+    } else if (
+      lastNonEmpty >= 2 &&
+      lines[lastNonEmpty - 1]!.trim() !== '' &&
+      replyAttributionPrefix.test(lines[lastNonEmpty - 2]!)
+    ) {
+      cutLine = lastNonEmpty - 2;
+    }
+  }
+  if (cutLine >= 0) {
+    const kept = lines.slice(0, cutLine).join('\n');
+    if (kept) chunks.splice(startIdx, chunks.length - startIdx, kept);
+    else chunks.splice(startIdx, chunks.length - startIdx);
+  }
+  let recent = '';
+  for (let i = chunks.length - 1; i >= 0 && recent.length < 400; i--) {
+    recent = chunks[i]! + recent;
+  }
+  return recent.slice(-400);
+}
+
 export function htmlToSafeText(
   html: string,
-  options: { allowOriginalMessage?: boolean } = {},
+  options: { allowOriginalMessage?: boolean; stripBlockquotes?: boolean } = {},
 ): string {
   if (!html) return '';
   const allowOriginalMessage = options.allowOriginalMessage ?? true;
+  const stripBlockquotes = options.stripBlockquotes ?? true;
   const document = parseHtml(html);
   const chunks: string[] = [];
   let recentOutput = '';
@@ -365,20 +412,20 @@ export function htmlToSafeText(
         const precedingLines = recentOutput.trimEnd().split('\n');
         const lastLine = precedingLines[precedingLines.length - 1] ?? '';
         const followsForwardMarker = forwardedMarkerInline.test(lastLine);
-        if (!followsForwardMarker && !containsForwardMarker(node, allowOriginalMessage)) continue;
+        if (!followsForwardMarker && !containsForwardMarker(node, allowOriginalMessage)) {
+          recentOutput = trimTrailingReplyAttribution(chunks);
+          continue;
+        }
       }
-      if (tag === 'blockquote') {
+      if (tag === 'blockquote' && stripBlockquotes) {
         const trimmedRecent = recentOutput.trimEnd();
         const precedingLines = trimmedRecent.split('\n');
         const lastLine = precedingLines[precedingLines.length - 1] ?? '';
         const followsForwardMarker = forwardedMarkerInline.test(lastLine);
-        const followsReplyIntro = replyAttributionSuffix.test(lastLine);
-        if (
-          followsReplyIntro &&
-          !followsForwardMarker &&
-          !containsForwardMarker(node, allowOriginalMessage)
-        )
+        if (!followsForwardMarker && !containsForwardMarker(node, allowOriginalMessage)) {
+          recentOutput = trimTrailingReplyAttribution(chunks);
           continue;
+        }
       }
       if (tag === 'br') {
         push('\n');
@@ -473,59 +520,111 @@ function hasForwardHeadersAfter(lines: string[], startIndex: number): boolean {
   return hasFrom && matched >= 2;
 }
 
-function stripQuotedRepliesAndSignature(rawText: string): string {
-  const lines = rawText.split('\n');
-  let cutIndex = lines.length;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (replyAttributionSingle.test(line)) {
-      cutIndex = i;
-      break;
-    }
-    if (
-      i + 1 < lines.length &&
-      replyAttributionPrefix.test(line) &&
-      replyAttributionSuffix.test(lines[i + 1]!)
-    ) {
-      cutIndex = i;
-      break;
-    }
-    if (originalMessageMarkerLine.test(line)) {
-      cutIndex = i;
-      break;
-    }
-    if (outlookDivider.test(line) && hasForwardHeadersAfter(lines, i + 1)) {
-      cutIndex = i;
-      break;
-    }
-    if (/^[ \t]*(?:From|Von):[ \t]*\S/i.test(line) && hasForwardHeadersAfter(lines, i)) {
-      let sentOrDate = false;
-      for (let j = i + 1; j < Math.min(lines.length, i + 6); j++) {
-        if (/^[ \t]*(?:Sent|Date|Gesendet):[ \t]*\S/i.test(lines[j]!)) {
-          sentOrDate = true;
-          break;
-        }
-      }
-      if (sentOrDate) {
-        cutIndex = i;
-        break;
-      }
-    }
+function findNextNonEmptyLine(lines: string[], startIndex: number): number {
+  for (let i = startIndex; i < lines.length; i++) {
+    if (lines[i]!.trim()) return i;
   }
-  const activeLines = lines.slice(0, cutIndex);
-  while (activeLines.length > 0) {
-    const last = activeLines[activeLines.length - 1]!;
-    if (!last.trim()) {
-      activeLines.pop();
+  return -1;
+}
+
+function consumeReplyHeaderLines(lines: string[], startIndex: number): number {
+  let index = startIndex;
+  while (index < lines.length) {
+    const current = lines[index]!;
+    if (headerFieldLine.test(current)) {
+      index++;
       continue;
     }
-    if (/^[ \t]*>/.test(last)) {
-      activeLines.pop();
+    if (!current.trim() && index + 1 < lines.length && headerFieldLine.test(lines[index + 1]!)) {
+      index++;
       continue;
     }
     break;
   }
-  if (activeLines.length > 0 && replyAttributionSuffix.test(activeLines[activeLines.length - 1]!)) {
+  return index;
+}
+
+function matchReplyIntroBlock(
+  lines: string[],
+  startIndex: number,
+): { end: number; onlyIfFollowedByQuote: boolean } | null {
+  const line = lines[startIndex]!;
+  if (replyAttributionSingle.test(line)) {
+    return { end: startIndex + 1, onlyIfFollowedByQuote: false };
+  }
+  if (
+    startIndex + 1 < lines.length &&
+    replyAttributionPrefix.test(line) &&
+    replyAttributionSuffix.test(lines[startIndex + 1]!)
+  ) {
+    return { end: startIndex + 2, onlyIfFollowedByQuote: false };
+  }
+  if (
+    startIndex + 2 < lines.length &&
+    replyAttributionPrefix.test(line) &&
+    lines[startIndex + 1]!.trim() !== '' &&
+    !quotedLine.test(lines[startIndex + 1]!) &&
+    replyAttributionSuffix.test(lines[startIndex + 2]!)
+  ) {
+    return { end: startIndex + 3, onlyIfFollowedByQuote: true };
+  }
+  if (originalMessageMarkerLine.test(line)) {
+    const afterBlank = findNextNonEmptyLine(lines, startIndex + 1);
+    const end =
+      afterBlank >= 0 && headerFieldLine.test(lines[afterBlank]!)
+        ? consumeReplyHeaderLines(lines, afterBlank)
+        : startIndex + 1;
+    return { end, onlyIfFollowedByQuote: false };
+  }
+  if (outlookDivider.test(line) && hasForwardHeadersAfter(lines, startIndex + 1)) {
+    const afterBlank = findNextNonEmptyLine(lines, startIndex + 1);
+    const end = afterBlank >= 0 ? consumeReplyHeaderLines(lines, afterBlank) : startIndex + 1;
+    return { end, onlyIfFollowedByQuote: false };
+  }
+  if (/^[ \t]*(?:From|Von):[ \t]*\S/i.test(line) && hasForwardHeadersAfter(lines, startIndex)) {
+    let sentOrDate = false;
+    for (let j = startIndex + 1; j < Math.min(lines.length, startIndex + 6); j++) {
+      if (/^[ \t]*(?:Sent|Date|Gesendet):[ \t]*\S/i.test(lines[j]!)) {
+        sentOrDate = true;
+        break;
+      }
+    }
+    if (sentOrDate) {
+      return { end: consumeReplyHeaderLines(lines, startIndex), onlyIfFollowedByQuote: false };
+    }
+  }
+  if (replyAttributionSuffix.test(line)) {
+    return { end: startIndex + 1, onlyIfFollowedByQuote: true };
+  }
+  return null;
+}
+
+function stripQuotedRepliesAndSignature(rawText: string): string {
+  const lines = rawText.split('\n');
+  const activeLines: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (quotedLine.test(line)) continue;
+    const intro = matchReplyIntroBlock(lines, i);
+    if (intro) {
+      const nextNonEmpty = findNextNonEmptyLine(lines, intro.end);
+      const followedByQuote = nextNonEmpty >= 0 && quotedLine.test(lines[nextNonEmpty]!);
+      if (followedByQuote) {
+        i = intro.end - 1;
+        continue;
+      }
+      if (intro.onlyIfFollowedByQuote) {
+        activeLines.push(line);
+        continue;
+      }
+      break;
+    }
+    activeLines.push(line);
+  }
+  while (activeLines.length > 0 && !activeLines[0]!.trim()) {
+    activeLines.shift();
+  }
+  while (activeLines.length > 0 && !activeLines[activeLines.length - 1]!.trim()) {
     activeLines.pop();
   }
   let sigCut = activeLines.length;
@@ -689,7 +788,7 @@ async function parseRfc822Part(
   const bodyText = sub.text?.trim()
     ? stripInvisibleChars(sub.text).replace(/\r\n?/g, '\n').trim()
     : sub.html
-      ? htmlToSafeText(sub.html)
+      ? htmlToSafeText(sub.html, { stripBlockquotes: false })
       : '';
   const combined = [headerLines.join('\n'), bodyText].filter(Boolean).join('\n\n').trim();
   if (combined) collectedForwards.push(combined);
@@ -726,6 +825,7 @@ export interface ParsedInboundEmail {
   text: string;
   promptContext?: string;
   attachments: MessagingAttachment[];
+  hasDeliveryStatusPart?: boolean;
 }
 
 export async function parseInboundEmail(input: {
@@ -774,6 +874,9 @@ export async function parseInboundEmail(input: {
   const parsedDate = email.date ? new Date(email.date) : new Date();
   const sentAt = Number.isFinite(parsedDate.getTime()) ? parsedDate : new Date();
 
+  const hasDeliveryStatusPart = email.attachments.some(
+    (att) => (att.mimeType || '').split(';')[0]?.trim().toLowerCase() === 'message/delivery-status',
+  );
   const rfc822Forwards: string[] = [];
   const candidateAttachments: Attachment[] = [];
   for (const att of email.attachments) {
@@ -829,14 +932,15 @@ export async function parseInboundEmail(input: {
   if (input.senderRole === 'owner') {
     if (userText) {
       text = userText;
-    } else if (bareChannelCommand.test(subject)) {
-      text = subject;
+    } else if (attachments.length > 0) {
+      text = '';
     } else if (forwardedBlocks.length > 0) {
       text = 'Forwarded an email.';
-    } else if (subject) {
-      text = subject;
+    } else {
+      text = 'Sent an email with no body.';
     }
-    const isBareCommand = bareChannelCommand.test(text.trim()) && forwardedBlocks.length === 0;
+    const isBareCommand =
+      Boolean(userText) && bareChannelCommand.test(userText.trim()) && forwardedBlocks.length === 0;
     if (!isBareCommand) {
       const metadataLines: string[] = [];
       if (subject) metadataLines.push(`Subject: ${subject}`);
@@ -883,5 +987,6 @@ export async function parseInboundEmail(input: {
     text: truncateText(text),
     ...(promptContext ? { promptContext } : {}),
     attachments,
+    ...(hasDeliveryStatusPart ? { hasDeliveryStatusPart: true } : {}),
   };
 }

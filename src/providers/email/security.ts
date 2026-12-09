@@ -14,8 +14,8 @@ export type EmailLoopReason = Extract<
 >;
 
 export interface ExternalRateLimiter {
-  canAccept(sender: string, now?: number): boolean;
-  consume(sender: string, now?: number): boolean;
+  check(sender: string, now?: number): boolean;
+  consume(sender: string, now?: number): void;
 }
 
 const hidden = '[redacted]';
@@ -443,13 +443,14 @@ export function verifySenderAuthentication(input: {
   if (!normalizedFrom) return { ok: false, reason: 'auth_failed' };
   const fromDomain = normalizedFrom.slice(normalizedFrom.indexOf('@') + 1);
   const expectedAuthserv = input.trustedAuthservId?.trim().toLowerCase() || undefined;
+  const maxReceived = expectedAuthserv ? 1 : 0;
   const beforeFirstReceived: ParsedAuthResultsHeader[] = [];
   const beforeSecondReceived: ParsedAuthResultsHeader[] = [];
   let receivedCount = 0;
   for (const header of input.headers) {
     if (header.key === 'received') {
       receivedCount++;
-      if (receivedCount >= 2) break;
+      if (receivedCount > maxReceived) break;
       continue;
     }
     if (header.key !== 'authentication-results') continue;
@@ -528,22 +529,28 @@ export function createExternalRateLimiter(
   }
 
   return {
-    canAccept(sender: string, now = Date.now()): boolean {
-      prune(now);
-      if (globalTimes.length >= maxGlobal) return false;
+    check(sender: string, now = Date.now()): boolean {
+      const cutoff = now - windowMs;
+      let activeGlobal = 0;
+      for (const at of globalTimes) {
+        if (at > cutoff) activeGlobal++;
+      }
+      if (activeGlobal >= maxGlobal) return false;
       const times = perSender.get(senderKey(sender));
-      return !times || times.length < maxPerSender;
+      if (!times) return true;
+      let activeSender = 0;
+      for (const at of times) {
+        if (at > cutoff) activeSender++;
+      }
+      return activeSender < maxPerSender;
     },
-    consume(sender: string, now = Date.now()): boolean {
+    consume(sender: string, now = Date.now()): void {
       prune(now);
-      if (globalTimes.length >= maxGlobal) return false;
       const key = senderKey(sender);
       const times = perSender.get(key) ?? [];
-      if (times.length >= maxPerSender) return false;
       times.push(now);
       perSender.set(key, times);
       globalTimes.push(now);
-      return true;
     },
   };
 }

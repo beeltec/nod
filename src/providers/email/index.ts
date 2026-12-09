@@ -37,6 +37,7 @@ import {
   normalizeRfcMessageId,
   syntheticIntakeKey,
   verifySenderAuthentication,
+  type RawHeader,
 } from './security.ts';
 import {
   hasUidPlus,
@@ -47,11 +48,14 @@ import {
 
 const defaultFallbackPollMs = 30_000;
 const defaultMaxInboundRawBytes = 55 * 1024 * 1024;
+const maxInboundHeadersBytes = 256 * 1024;
 const maxSentIds = 2000;
 const maxThreads = 500;
 const maxReferences = 20;
 const maxBatchSize = 50;
-const headerOverheadBytes = 4096;
+const mimeFramingOverheadBytes = 2048;
+const attachmentNoticeHeadroomBytes = 4096;
+const outboundTruncationNotice = '\n\n[Message truncated — open Nod to read the full reply.]';
 
 export interface EmailDrop {
   reason: EmailDropReason;
@@ -341,6 +345,134 @@ function sanitizeHeaderLine(value: string): string {
     .replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+function estimateHeaderBytes(headers: {
+  from: string;
+  to: string;
+  replyTo?: string;
+  subject: string;
+  messageId: string;
+  inReplyTo?: string;
+  references?: string;
+}): number {
+  const fixed =
+    Buffer.byteLength(headers.from, 'utf8') * 3 +
+    Buffer.byteLength(headers.to, 'utf8') +
+    Buffer.byteLength(headers.replyTo ?? '', 'utf8') +
+    Buffer.byteLength(headers.subject, 'utf8') * 3 +
+    Buffer.byteLength(headers.messageId, 'utf8') +
+    Buffer.byteLength(headers.inReplyTo ?? '', 'utf8') +
+    Buffer.byteLength(headers.references ?? '', 'utf8');
+  return fixed + mimeFramingOverheadBytes;
+}
+
+function estimateMimeTextPartBytes(content: string): number {
+  const bytes = Buffer.from(content, 'utf8');
+  let bareNewlines = 0;
+  let qpExtra = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    if (b === 0x0a) {
+      if (i === 0 || bytes[i - 1] !== 0x0d) {
+        bareNewlines++;
+        qpExtra++;
+      }
+      continue;
+    }
+    if (b === 0x0d) continue;
+    if (b === 0x3d || b < 0x20 || b > 0x7e) {
+      if (b !== 0x09) qpExtra += 2;
+      else if (i + 1 === bytes.length || bytes[i + 1] === 0x0a || bytes[i + 1] === 0x0d) {
+        qpExtra += 2;
+      }
+      continue;
+    }
+    if (b === 0x20 && (i + 1 === bytes.length || bytes[i + 1] === 0x0a || bytes[i + 1] === 0x0d)) {
+      qpExtra += 2;
+    }
+  }
+  const crlfBytes = bytes.length + bareNewlines;
+  const base64Bytes = Math.ceil(crlfBytes / 3) * 4;
+  const base64Total = base64Bytes + Math.ceil(base64Bytes / 76) * 2;
+  const qpCore = bytes.length + qpExtra;
+  const qpTotal = qpCore + Math.ceil(qpCore / 72) * 3;
+  return Math.max(base64Total, qpTotal) + 256;
+}
+
+function estimateAttachmentMimeBytes(filename: string, rawBytes: number): number {
+  const base64Bytes = Math.ceil(rawBytes / 3) * 4;
+  const filenameOverhead = Buffer.byteLength(filename, 'utf8') * 6;
+  return base64Bytes + Math.ceil(base64Bytes / 76) * 2 + 512 + filenameOverhead;
+}
+
+function estimatedFinalMimeBytes(input: {
+  baseHeaderBytes: number;
+  text: string;
+  html?: string;
+  attachments: ReadonlyArray<{ mimePartBytes: number }>;
+}): number {
+  let total = input.baseHeaderBytes + estimateMimeTextPartBytes(input.text);
+  if (input.html !== undefined) {
+    total += estimateMimeTextPartBytes(input.html);
+  }
+  for (const attachment of input.attachments) {
+    total += attachment.mimePartBytes;
+  }
+  return total;
+}
+
+function safePrefix(str: string, length: number): string {
+  if (length <= 0) return '';
+  let end = Math.min(length, str.length);
+  if (end < str.length) {
+    const code = str.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+  return str.slice(0, end).trimEnd();
+}
+
+function truncateTextToMimeBudget(
+  text: string,
+  maxMimeBytes: number,
+  baseHeaderBytes: number,
+): string {
+  if (baseHeaderBytes + estimateMimeTextPartBytes(text) <= maxMimeBytes) return text;
+  const bareNotice = outboundTruncationNotice.trimStart();
+  if (baseHeaderBytes + estimateMimeTextPartBytes(bareNotice) > maxMimeBytes) {
+    let lo = 0;
+    let hi = bareNotice.length;
+    let best = 0;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (
+        baseHeaderBytes + estimateMimeTextPartBytes(safePrefix(bareNotice, mid)) <=
+        maxMimeBytes
+      ) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return safePrefix(bareNotice, best);
+  }
+  let lo = 0;
+  let hi = Math.min(text.length, maxMimeBytes);
+  let best = 0;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const prefix = safePrefix(text, mid);
+    const candidate = prefix ? `${prefix}${outboundTruncationNotice}` : bareNotice;
+    if (baseHeaderBytes + estimateMimeTextPartBytes(candidate) <= maxMimeBytes) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  const prefix = safePrefix(text, best);
+  return prefix ? `${prefix}${outboundTruncationNotice}` : bareNotice;
 }
 
 export function createEmailTransport(options: EmailTransportOptions): MessagingTransport {
@@ -707,6 +839,81 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
     };
   }
 
+  async function downloadBoundedHeaders(
+    activeClient: ImapFlow,
+    uid: number,
+    expectedUidValidity: string,
+    isCurrent: () => boolean,
+  ): Promise<
+    { kind: 'ok'; buffer: Buffer } | { kind: 'oversized' } | { kind: 'missing' } | { kind: 'stale' }
+  > {
+    const lock = await activeClient.getMailboxLock(config.imapFolder);
+    try {
+      if (!isCurrent()) return { kind: 'stale' };
+      const mailbox = activeClient.mailbox;
+      if (!mailbox || String(mailbox.uidValidity) !== expectedUidValidity) {
+        needsScan = true;
+        return { kind: 'stale' };
+      }
+      const fetched = await activeClient.fetchOne(
+        String(uid),
+        {
+          uid: true,
+          bodyParts: [{ key: 'HEADER', start: 0, maxLength: maxInboundHeadersBytes + 1 }],
+        },
+        { uid: true },
+      );
+      if (!isCurrent()) return { kind: 'stale' };
+      if (!fetched || !Buffer.isBuffer(fetched.headers)) return { kind: 'missing' };
+      if (fetched.headers.length > maxInboundHeadersBytes) return { kind: 'oversized' };
+      return { kind: 'ok', buffer: fetched.headers };
+    } finally {
+      lock.release();
+    }
+  }
+
+  function evaluateHeaderGates(rawHeaders: RawHeader[]):
+    | {
+        ok: true;
+        fromAddress: string;
+        fromDisplayName?: string;
+        senderRole: 'owner' | 'external';
+      }
+    | { ok: false; reason: EmailDropReason } {
+    const loopReason = detectEmailLoop({ headers: rawHeaders, sentIds });
+    if (loopReason) return { ok: false, reason: loopReason };
+
+    const fromHeaders = rawHeaders.filter((header) => header.key === 'from');
+    if (fromHeaders.length === 0) return { ok: false, reason: 'invalid_from' };
+    if (fromHeaders.length > 1) return { ok: false, reason: 'multi_from' };
+    const parsedFrom = parseSingleEmailAddress(fromHeaders[0]!.value);
+    if (!parsedFrom.ok) return { ok: false, reason: parsedFrom.reason };
+    const fromAddress = parsedFrom.address;
+
+    const classification = classifyEmailSender(fromAddress, senderPolicy);
+    if (classification.kind === 'invalid') return { ok: false, reason: 'invalid_from' };
+    if (classification.kind === 'blocked') return { ok: false, reason: classification.reason };
+
+    const authResult = verifySenderAuthentication({
+      headers: rawHeaders,
+      fromAddress,
+      trustedAuthservId: config.trustedAuthservId,
+      allowUnauthenticatedLocal: config.allowUnauthenticatedLocal,
+    });
+    if (!authResult.ok) return { ok: false, reason: authResult.reason };
+
+    if (classification.kind === 'external_allowed' && !rateLimiter.check(fromAddress)) {
+      return { ok: false, reason: 'rate_limited' };
+    }
+
+    return {
+      ok: true,
+      fromAddress,
+      ...(parsedFrom.displayName ? { fromDisplayName: parsedFrom.displayName } : {}),
+      senderRole: classification.kind === 'owner' ? 'owner' : 'external',
+    };
+  }
+
   async function downloadBoundedMessage(
     activeClient: ImapFlow,
     uid: number,
@@ -859,12 +1066,27 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
         continue;
       }
 
-      if (meta.envelope?.from?.length === 1 && meta.envelope.from[0]?.address) {
-        const preCheck = classifyEmailSender(meta.envelope.from[0].address, senderPolicy);
-        if (preCheck.kind === 'external_allowed' && !rateLimiter.canAccept(preCheck.address)) {
-          await rejectAndAdvance('rate_limited');
-          continue;
-        }
+      const headerDownload = await downloadBoundedHeaders(
+        activeClient,
+        uid,
+        uidValidityStr,
+        isCurrent,
+      );
+      if (headerDownload.kind === 'stale') return;
+      if (headerDownload.kind === 'missing') {
+        imapState = { ...imapState, lastUid: uid };
+        await persistState();
+        continue;
+      }
+      if (headerDownload.kind === 'oversized') {
+        await rejectAndAdvance('message_too_large');
+        continue;
+      }
+
+      const preBodyGate = evaluateHeaderGates(extractRawHeaderLines(headerDownload.buffer));
+      if (!preBodyGate.ok) {
+        await rejectAndAdvance(preBodyGate.reason);
+        continue;
       }
 
       const downloaded = await downloadBoundedMessage(activeClient, uid, uidValidityStr, isCurrent);
@@ -881,56 +1103,13 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
 
       const rawBuffer = downloaded.buffer;
       const rawHeaders = extractRawHeaderLines(rawBuffer);
+      const verifiedGate = evaluateHeaderGates(rawHeaders);
+      if (!verifiedGate.ok) {
+        await rejectAndAdvance(verifiedGate.reason);
+        continue;
+      }
+      const { fromAddress, fromDisplayName, senderRole } = verifiedGate;
 
-      const loopReason = detectEmailLoop({ headers: rawHeaders, sentIds });
-      if (loopReason) {
-        await rejectAndAdvance(loopReason);
-        continue;
-      }
-
-      const fromHeaders = rawHeaders.filter((header) => header.key === 'from');
-      if (fromHeaders.length === 0) {
-        await rejectAndAdvance('invalid_from');
-        continue;
-      }
-      if (fromHeaders.length > 1) {
-        await rejectAndAdvance('multi_from');
-        continue;
-      }
-      const parsedFrom = parseSingleEmailAddress(fromHeaders[0]!.value);
-      if (!parsedFrom.ok) {
-        await rejectAndAdvance(parsedFrom.reason);
-        continue;
-      }
-      const fromAddress = parsedFrom.address;
-
-      const classification = classifyEmailSender(fromAddress, senderPolicy);
-      if (classification.kind === 'invalid') {
-        await rejectAndAdvance('invalid_from');
-        continue;
-      }
-      if (classification.kind === 'blocked') {
-        await rejectAndAdvance(classification.reason);
-        continue;
-      }
-
-      const authResult = verifySenderAuthentication({
-        headers: rawHeaders,
-        fromAddress,
-        trustedAuthservId: config.trustedAuthservId,
-        allowUnauthenticatedLocal: config.allowUnauthenticatedLocal,
-      });
-      if (!authResult.ok) {
-        await rejectAndAdvance(authResult.reason);
-        continue;
-      }
-
-      if (classification.kind === 'external_allowed' && !rateLimiter.consume(fromAddress)) {
-        await rejectAndAdvance('rate_limited');
-        continue;
-      }
-
-      const senderRole = classification.kind === 'owner' ? 'owner' : 'external';
       let parsedMessage: Awaited<ReturnType<typeof parseInboundEmail>>;
       try {
         parsedMessage = await parseInboundEmail({
@@ -938,7 +1117,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
           mailboxAddress: config.address,
           senderRole,
           fromAddress,
-          fromDisplayName: parsedFrom.displayName,
+          fromDisplayName,
         });
       } catch (error) {
         if (error instanceof MessagingAttachmentError) {
@@ -946,6 +1125,16 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
         } else {
           await rejectAndAdvance('parse_failed');
         }
+        continue;
+      }
+
+      const isMultipartReport = rawHeaders.some(
+        (header) =>
+          header.key === 'content-type' &&
+          /^multipart\/report(?:\s*;|$)/i.test(header.value.trim()),
+      );
+      if (isMultipartReport && parsedMessage.hasDeliveryStatusPart) {
+        await rejectAndAdvance('bounce');
         continue;
       }
 
@@ -1040,6 +1229,9 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       imapState = { ...imapState, lastUid: uid };
       await persistState(senderRole === 'owner');
       if (outcome === 'committed') {
+        if (senderRole === 'external') {
+          rateLimiter.consume(fromAddress);
+        }
         diagnostics.lastReceivedAt = new Date().toISOString();
       }
     }
@@ -1138,22 +1330,41 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       await saveSession({ 'sent-ids': JSON.stringify([...sentIds]) });
 
       const maxOutboundBytes = config.maxOutboundMb * 1024 * 1024;
-      let finalText = input.text;
-      const initialBodies = renderEmailBodies(finalText);
-      let usedBytes =
-        Buffer.byteLength(initialBodies.text, 'utf8') +
-        Buffer.byteLength(initialBodies.html, 'utf8') +
-        headerOverheadBytes;
+      const fromHeader = config.fromName
+        ? { name: config.fromName, address: config.fromAddress }
+        : config.fromAddress;
+      const fromHeaderText = config.fromName
+        ? `${config.fromName} <${config.fromAddress}>`
+        : config.fromAddress;
+      const baseHeaderBytes = estimateHeaderBytes({
+        from: fromHeaderText,
+        to: recipient,
+        replyTo: config.replyTo,
+        subject,
+        messageId: rfcMessageId,
+        inReplyTo,
+        references: referencesHeader,
+      });
+
+      const initialBodies = renderEmailBodies(input.text);
+      const attachmentBudget = Math.max(0, maxOutboundBytes - attachmentNoticeHeadroomBytes);
+      let usedBytes = estimatedFinalMimeBytes({
+        baseHeaderBytes,
+        text: initialBodies.text,
+        html: initialBodies.html,
+        attachments: [],
+      });
 
       const mailAttachments: Array<{
         filename: string;
         content: Buffer;
         contentType: string;
+        mimePartBytes: number;
       }> = [];
       const unsent: Array<{ name: string; reason?: string }> = [];
 
       for (const file of input.attachments ?? []) {
-        if (file.size > maxOutboundBytes) {
+        if (file.size > attachmentBudget) {
           unsent.push({
             name: file.name,
             reason: `Exceeds the ${config.maxOutboundMb} MB outbound email size limit.`,
@@ -1172,9 +1383,8 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
           unsent.push({ name: file.name, reason: 'The file is empty.' });
           continue;
         }
-        const base64Bytes = Math.ceil(bytes.length / 3) * 4;
-        const mimePartBytes = base64Bytes + Math.ceil(base64Bytes / 76) * 2 + 512;
-        if (usedBytes + mimePartBytes > maxOutboundBytes) {
+        const mimePartBytes = estimateAttachmentMimeBytes(file.name, bytes.length);
+        if (usedBytes + mimePartBytes > attachmentBudget) {
           unsent.push({
             name: file.name,
             reason: `Exceeds the ${config.maxOutboundMb} MB outbound email size limit.`,
@@ -1186,20 +1396,75 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
           filename: file.name,
           content: bytes,
           contentType: file.mimeType,
+          mimePartBytes,
         });
       }
 
-      if (unsent.length && input.attachmentFailure) {
+      const renderWithNotice = async () => {
+        if (!unsent.length || !input.attachmentFailure) return initialBodies;
         const notice = await input.attachmentFailure(unsent);
-        if (notice?.trim()) {
-          finalText = [finalText, notice.trim()].filter(Boolean).join('\n\n');
+        if (!notice?.trim()) return initialBodies;
+        const combined = [input.text, notice.trim()].filter(Boolean).join('\n\n');
+        return renderEmailBodies(combined);
+      };
+
+      let bodies = await renderWithNotice();
+      while (
+        mailAttachments.length > 0 &&
+        estimatedFinalMimeBytes({
+          baseHeaderBytes,
+          text: bodies.text,
+          html: bodies.html,
+          attachments: mailAttachments,
+        }) > maxOutboundBytes
+      ) {
+        let dropIndex = mailAttachments.length - 1;
+        for (let i = 0; i < mailAttachments.length; i++) {
+          if (mailAttachments[i]!.mimePartBytes > mailAttachments[dropIndex]!.mimePartBytes) {
+            dropIndex = i;
+          }
+        }
+        const [dropped] = mailAttachments.splice(dropIndex, 1);
+        if (dropped) {
+          unsent.push({
+            name: dropped.filename,
+            reason: `Exceeds the ${config.maxOutboundMb} MB outbound email size limit.`,
+          });
+        }
+        bodies = await renderWithNotice();
+      }
+
+      let finalBodyText = bodies.text;
+      let finalBodyHtml: string | undefined = bodies.html;
+      if (
+        estimatedFinalMimeBytes({
+          baseHeaderBytes,
+          text: finalBodyText,
+          html: finalBodyHtml,
+          attachments: mailAttachments,
+        }) > maxOutboundBytes
+      ) {
+        finalBodyHtml = undefined;
+        if (
+          estimatedFinalMimeBytes({
+            baseHeaderBytes,
+            text: finalBodyText,
+            attachments: mailAttachments,
+          }) > maxOutboundBytes
+        ) {
+          finalBodyText = truncateTextToMimeBudget(
+            finalBodyText,
+            maxOutboundBytes,
+            baseHeaderBytes,
+          );
         }
       }
 
-      const bodies = unsent.length ? renderEmailBodies(finalText) : initialBodies;
-      const fromHeader = config.fromName
-        ? { name: config.fromName, address: config.fromAddress }
-        : config.fromAddress;
+      const outboundAttachments = mailAttachments.map(({ filename, content, contentType }) => ({
+        filename,
+        content,
+        contentType,
+      }));
 
       try {
         await smtpTransporter().sendMail({
@@ -1214,9 +1479,9 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
             'X-Loop': 'nod',
             'X-Nod-Channel': 'email',
           },
-          text: bodies.text,
-          html: bodies.html,
-          ...(mailAttachments.length ? { attachments: mailAttachments } : {}),
+          text: finalBodyText,
+          ...(finalBodyHtml !== undefined ? { html: finalBodyHtml } : {}),
+          ...(outboundAttachments.length ? { attachments: outboundAttachments } : {}),
         });
       } catch (error) {
         throw new Error(formatEmailError('SMTP', config.smtpHost, config.smtpPort, error, secrets));
