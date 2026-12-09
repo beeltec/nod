@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChannelProvider, ChannelSetupSummary } from '../../shared/contracts';
-import { api, errorMessage } from '../lib/api';
+import { api, ApiError, errorMessage, type ChannelChecks } from '../lib/api';
+import type { EmailChannelInput, EmailPolicyPatchInput } from '../lib/email-channel';
 import type { ChannelResponse, ChannelSettings } from '../lib/secondary-pages';
 
 type SetupResult = { channel: ChannelSetupSummary; pairingUrl?: string };
@@ -36,6 +37,7 @@ export function useChannelSettings({
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pairingUrl, setPairingUrl] = useState<string | null>(null);
+  const [emailChecks, setEmailChecks] = useState<ChannelChecks | null>(null);
   const request = useRef<AbortController | null>(null);
   const action = useRef<AbortController | null>(null);
   const telegram = settings?.channels.find((item) => item.provider === 'telegram');
@@ -101,28 +103,34 @@ export function useChannelSettings({
     setSettings((current) =>
       current ? { ...current, channels: [...others(current.channels), channel] } : current,
     );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            error: null,
-            channels: [
-              ...others(current.channels),
-              {
-                provider: channel.provider,
-                status: channel.enabled ? 'configured' : 'disabled',
-                missing: [],
-              },
-            ],
-          }
-        : current,
-    );
+    setData((current) => {
+      if (!current) return current;
+      const previous = current.channels.find((item) => item.provider === channel.provider);
+      return {
+        ...current,
+        error: null,
+        channels: [
+          ...others(current.channels),
+          {
+            provider: channel.provider,
+            status: channel.enabled ? 'configured' : 'disabled',
+            missing: [],
+            ...(channel.enabled && previous?.lastMessageAt !== undefined
+              ? { lastMessageAt: previous.lastMessageAt }
+              : {}),
+            ...(channel.enabled && previous?.diagnostics
+              ? { diagnostics: previous.diagnostics }
+              : {}),
+          },
+        ],
+      };
+    });
   }
 
   async function perform(
     path: string,
     init: RequestInit,
-    failed: (message: string, signal: AbortSignal) => Promise<unknown> | void,
+    failed: (message: string, signal: AbortSignal, cause: unknown) => Promise<unknown> | void,
   ) {
     if (action.current) return;
     const current = new AbortController();
@@ -137,7 +145,7 @@ export function useChannelSettings({
       accept(result.channel);
       return result;
     } catch (cause) {
-      if (!current.signal.aborted) await failed(errorMessage(cause), current.signal);
+      if (!current.signal.aborted) await failed(errorMessage(cause), current.signal, cause);
     } finally {
       if (action.current === current) action.current = null;
       if (!current.signal.aborted) setBusy(false);
@@ -161,6 +169,54 @@ export function useChannelSettings({
       void load();
     }
     return { ok: Boolean(result), channel: result?.channel ?? latest };
+  }
+
+  async function saveEmail(body: EmailChannelInput) {
+    if (action.current) return { ok: false, checks: null as ChannelChecks | null };
+    setError('');
+    setEmailChecks(null);
+    let latest: ChannelSetupSummary | undefined;
+    let checks: ChannelChecks | null = null;
+    let failureMessage = '';
+    const result = await perform(
+      '/api/channel-settings/email',
+      { method: 'PUT', body: JSON.stringify(body) },
+      async (message, signal, cause) => {
+        failureMessage = message;
+        checks = cause instanceof ApiError ? (cause.checks ?? null) : null;
+        latest = (await load())?.channels.find((item) => item.provider === 'email');
+        if (!signal.aborted) {
+          setError(message);
+          setEmailChecks(checks);
+        }
+      },
+    );
+    if (result) {
+      const passed: ChannelChecks = { imap: { ok: true }, smtp: { ok: true } };
+      setEmailChecks(passed);
+      void load();
+      return { ok: true, channel: result.channel, checks: passed };
+    }
+    return { ok: false, channel: latest, error: failureMessage, checks };
+  }
+
+  async function patchEmailPolicy(body: EmailPolicyPatchInput) {
+    if (action.current) return { ok: false };
+    setError('');
+    let failureMessage = '';
+    const result = await perform(
+      '/api/channel-settings/email/policy',
+      { method: 'PATCH', body: JSON.stringify(body) },
+      (message, signal) => {
+        failureMessage = message;
+        if (!signal.aborted) setError(message);
+      },
+    );
+    if (result) {
+      void load();
+      return { ok: true, channel: result.channel };
+    }
+    return { ok: false, error: failureMessage };
   }
 
   async function pairingLink(provider: ChannelProvider) {
@@ -216,8 +272,12 @@ export function useChannelSettings({
     busy,
     pairingUrl,
     setPairingUrl,
+    emailChecks,
+    setEmailChecks,
     load,
     save,
+    saveEmail,
+    patchEmailPolicy,
     pairingLink,
     remove,
     reconnect,

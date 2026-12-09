@@ -1,4 +1,9 @@
-import type { ChannelProvider, ChannelSetupSummary, Connection } from '../../shared/contracts';
+import type {
+  ChannelDiagnostics,
+  ChannelProvider,
+  ChannelSetupSummary,
+  Connection,
+} from '../../shared/contracts';
 import { integrationMetadata } from '../../shared/integrations';
 
 export function connectionGroups(connections: Connection[], catalog: Connection[] = []) {
@@ -101,13 +106,15 @@ export function removeConnection(connections: Connection[], connectionId: string
   );
 }
 
-type ChannelStatus = {
+export type ChannelStatus = {
   provider: string;
   status: 'disabled' | 'setup_required' | 'configured';
   missing: string[];
+  ownerLinked?: boolean;
   available?: boolean;
   error?: string;
   lastMessageAt?: string | null;
+  diagnostics?: ChannelDiagnostics;
 };
 export type ChannelResponse = { channels: ChannelStatus[]; error: string | null };
 export type ChannelSettings = { ready: boolean; channels: ChannelSetupSummary[] };

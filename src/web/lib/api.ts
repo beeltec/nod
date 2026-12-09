@@ -3,6 +3,16 @@ import { feedbackActivity } from './feedback-activity';
 import { feedbackClient } from './feedback-client';
 import { recordFeedbackError, setFeedbackErrorOwner } from './feedback-errors';
 
+export interface ChannelCheckResult {
+  ok: boolean;
+  detail?: string;
+}
+
+export interface ChannelChecks {
+  imap?: ChannelCheckResult;
+  smtp?: ChannelCheckResult;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -10,6 +20,7 @@ export class ApiError extends Error {
     readonly step?: string,
     readonly workspaces?: ModelWorkspace[],
     readonly code?: string,
+    readonly checks?: ChannelChecks,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -17,7 +28,7 @@ export class ApiError extends Error {
 }
 
 const routeWords = new Set(
-  'accounts activity archive around audio authorize azure catalog commands complete connect connections context details disconnect discovery done endpoints entries export forget icon import instance introduction keep-out keys limit mcp model model-setup navigate notes oauth opened pairing prepare preview profile reaction reconnect refresh renew report reset restore retry routes schedule-draft screen search selection sessions setup-cancel setup-return setup-status skills status steps stop stream suggestions survey-seen telegram updates-email voices welcome whatsapp work'.split(
+  'accounts activity archive around audio authorize azure catalog commands complete connect connections context details disconnect discovery done email endpoints entries export forget icon import instance introduction keep-out keys limit mcp model model-setup navigate notes oauth opened pairing policy prepare preview profile reaction reconnect refresh renew report reset restore retry routes schedule-draft screen search selection sessions setup-cancel setup-return setup-status skills status steps stop stream suggestions survey-seen telegram updates-email voices welcome whatsapp work'.split(
     ' ',
   ),
 );
@@ -167,6 +178,28 @@ async function request<T>(
   }
 }
 
+function parseChannelCheck(value: unknown): ChannelCheckResult | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.ok !== 'boolean') return undefined;
+  return {
+    ok: record.ok,
+    ...(typeof record.detail === 'string' && record.detail.trim() ? { detail: record.detail } : {}),
+  };
+}
+
+function parseChannelChecks(value: unknown): ChannelChecks | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  const imap = parseChannelCheck(record.imap);
+  const smtp = parseChannelCheck(record.smtp);
+  if (!imap && !smtp) return undefined;
+  return {
+    ...(imap ? { imap } : {}),
+    ...(smtp ? { smtp } : {}),
+  };
+}
+
 export async function responseError(response: Response, signal?: AbortSignal) {
   const body = (await response.json().catch(() => null)) as {
     error?: unknown;
@@ -174,6 +207,7 @@ export async function responseError(response: Response, signal?: AbortSignal) {
     step?: unknown;
     workspaces?: unknown;
     code?: unknown;
+    checks?: unknown;
   } | null;
   signal?.throwIfAborted();
   const workspaces =
@@ -198,6 +232,7 @@ export async function responseError(response: Response, signal?: AbortSignal) {
     typeof body?.step === 'string' ? body.step : undefined,
     workspaces,
     typeof body?.code === 'string' ? body.code : undefined,
+    parseChannelChecks(body?.checks),
   );
 }
 
