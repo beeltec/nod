@@ -308,7 +308,7 @@ export function EmailServerForm({
 
     const parsedMaxMb = Number(maxOutboundMb.trim());
     if (!Number.isInteger(parsedMaxMb) || parsedMaxMb < 1 || parsedMaxMb > 100) {
-      setFormError('Max outbound attachment size must be between 1 and 100 MB.');
+      setFormError('Max outbound email size must be between 1 and 100 MB.');
       return;
     }
 
@@ -515,8 +515,8 @@ export function EmailServerForm({
                 />
               </Field>
               <Field
-                label="Max outbound attachment size (MB)"
-                hint="Limit for files attached to replies (1–100)."
+                label="Max outbound email size (MB)"
+                hint="Total encoded email limit including ~33% base64 attachment overhead (1–100)."
               >
                 <Input
                   inputMode="numeric"
