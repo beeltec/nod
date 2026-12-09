@@ -509,9 +509,6 @@ export function ScheduleDetail({
           <span>Model</span>
           <ScheduleModel schedule={schedule} />
         </div>
-        <div className="schedule-detail-row schedule-detail-cost">
-          <ScheduleCost schedule={schedule} />
-        </div>
         <div className="schedule-detail-what">
           <span>What it does</span>
           <p data-clamped={long && !more ? true : undefined}>{schedule.prompt}</p>
@@ -527,6 +524,9 @@ export function ScheduleDetail({
             {date(schedule.baselineObservation.checkedAt)}
           </p>
         )}
+      </div>
+      <div className="schedule-detail-cost">
+        <ScheduleCost schedule={schedule} />
       </div>
       <ScheduleRuns
         schedule={schedule}

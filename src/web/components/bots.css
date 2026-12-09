@@ -1919,9 +1919,12 @@ button.panel-row-head {
 .schedule-detail-cost:empty {
   display: none;
 }
+.schedule-detail-cost {
+  margin-top: -6px;
+  padding: 0 4px;
+}
 .schedule-detail-cost .work-model {
-  justify-content: space-between;
-  width: 100%;
+  font-size: 13px;
 }
 .schedule-detail-what {
   display: flex;
