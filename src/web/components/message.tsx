@@ -19,7 +19,10 @@ import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { choiceAnswerText, splitQuestion } from '../../shared/answer-choices';
-import type { Activity, Message } from '../../shared/contracts';
+import type { Activity, Message, Schedule } from '../../shared/contracts';
+import { usePageData } from '../hooks/use-page-data';
+import { schedulesPath } from '../lib/schedule-reconciliation';
+import { ScheduleEditor, useDirectChange } from './plan-controls';
 import { describeModelFailure, modelFailureAlternative } from '../../shared/model-quota';
 import { ModelFailureCard, type ModelRecovery } from './model-failure';
 import { LiveLine } from './live-line';
@@ -228,20 +231,50 @@ export const MessageQuote = memo(function MessageQuote({
   );
 });
 
+function mentionsSchedules(text: string, origin: string) {
+  return /\]\(\s*\/tasks\s*\)/.test(text) || text.includes(`${origin}/tasks)`);
+}
+
+function ScheduleEdit({ schedule }: { schedule: Schedule }) {
+  const change = useDirectChange(schedule.id);
+  return <ScheduleEditor schedule={schedule} change={change} />;
+}
+
+function ScheduleActions({ scheduleId }: { scheduleId?: string }) {
+  const schedules = usePageData<Schedule[]>(schedulesPath);
+  const schedule = scheduleId ? schedules.data?.find((item) => item.id === scheduleId) : undefined;
+  return (
+    <div className="setup-group">
+      <button
+        type="button"
+        onClick={() =>
+          window.dispatchEvent(
+            new CustomEvent('nod:open-schedule', { detail: { scheduleId: schedule?.id } }),
+          )
+        }
+      >
+        <CalendarClock size={16} aria-hidden="true" />
+        {schedule ? 'See schedule' : 'See schedules'}
+      </button>
+      {schedule && <ScheduleEdit schedule={schedule} />}
+    </div>
+  );
+}
+
 export const MessageText = memo(function MessageText({
   text,
   connectedAppIds,
   handoff,
   handoffPaused,
   handoffTurnId,
-  scheduleButton,
+  scheduleId,
 }: {
   text: string;
   connectedAppIds?: ReadonlySet<string>;
   handoff?: boolean;
   handoffPaused?: boolean;
   handoffTurnId?: string;
-  scheduleButton?: boolean;
+  scheduleId?: string;
 }) {
   const content = useRef<HTMLDivElement>(null);
   const [kept, setKept] = useState(false);
@@ -287,12 +320,7 @@ export const MessageText = memo(function MessageText({
                 return <strong className="setup-phrase">{bare ? setup.label : children}</strong>;
               }
               if (link.kind === 'navigation' && link.href === '/tasks')
-                return scheduleButton ? null : (
-                  <a href="/tasks" className="message-schedule-link">
-                    <CalendarClock size={14} aria-hidden="true" />
-                    View schedule
-                  </a>
-                );
+                return scheduleId ? null : <span>{children}</span>;
               return (
                 <a
                   href={link.kind === 'external' ? href : link.href}
@@ -326,6 +354,9 @@ export const MessageText = memo(function MessageText({
           {text}
         </Markdown>
         <SetupActions actions={actions.filter((action) => !connected(action.href))} />
+        {(scheduleId || mentionsSchedules(text, origin)) && (
+          <ScheduleActions scheduleId={scheduleId} />
+        )}
         {(handoff || kept) && handoffTurnId && (
           <Suspense fallback={null}>
             <BrowserHandoff
@@ -1133,27 +1164,9 @@ export const MessageBubble = memo(function MessageBubble({
                     handoff={!streaming && handoff}
                     handoffPaused={handoffPaused}
                     handoffTurnId={message.turnId ?? undefined}
-                    scheduleButton={Boolean(message.scheduleId && !streaming)}
+                    scheduleId={streaming ? undefined : message.scheduleId}
                   />
                 )
-              )}
-              {message.role === 'assistant' && !streaming && message.scheduleId && (
-                <div className="message-schedule-actions">
-                  <button
-                    type="button"
-                    className="message-schedule-link"
-                    onClick={() =>
-                      window.dispatchEvent(
-                        new CustomEvent('nod:open-schedule', {
-                          detail: { scheduleId: message.scheduleId },
-                        }),
-                      )
-                    }
-                  >
-                    <CalendarClock size={14} aria-hidden="true" />
-                    View schedule
-                  </button>
-                </div>
               )}
               {message.role === 'assistant' &&
                 !streaming &&

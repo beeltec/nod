@@ -2030,34 +2030,3 @@ button.work-empty {
 .chat-pill-work .spin {
   animation-duration: 1.4s;
 }
-.message-schedule-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 2px 0;
-  padding: 5px 12px;
-  border-radius: var(--radius-full);
-  background: var(--control);
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.4;
-  text-decoration: none;
-  vertical-align: middle;
-}
-@media (hover: hover) and (pointer: fine) {
-  .message-schedule-link:hover {
-    background: color-mix(in srgb, var(--control) 70%, var(--foreground) 8%);
-  }
-}
-.message-schedule-actions {
-  display: flex;
-  margin-top: 10px;
-}
-button.message-schedule-link {
-  border: 0;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}

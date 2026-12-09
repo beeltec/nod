@@ -1325,7 +1325,7 @@ export function PanelProvider({
     };
     const openSchedule = (event: Event) => {
       const id = (event as CustomEvent<{ scheduleId?: unknown }>).detail?.scheduleId;
-      if (typeof id === 'string') setView({ kind: 'schedule', id });
+      setView(typeof id === 'string' ? { kind: 'schedule', id } : { kind: 'schedules' });
     };
     document.addEventListener('click', openSchedules, true);
     window.addEventListener('nod:open-schedule', openSchedule);
