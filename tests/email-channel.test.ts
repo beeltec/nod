@@ -3291,7 +3291,11 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
     const sigBuf =
       input.alg === 'rsa-sha256'
         ? sign('sha256', Buffer.from(signedInput, 'latin1'), rsaPair.privateKey)
-        : sign(null, Buffer.from(signedInput, 'latin1'), edPair.privateKey);
+        : sign(
+            null,
+            createHash('sha256').update(Buffer.from(signedInput, 'latin1')).digest(),
+            edPair.privateKey,
+          );
     const fullHeaders = [
       ...(input.prefixHeaders ?? []),
       `DKIM-Signature: ${dkimPrefix}${sigBuf.toString('base64')}`,
@@ -3385,24 +3389,63 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
     { ok: false, reason: 'auth_failed' },
   );
 
-  const strictSubdomainMismatch = signDkimRaw({
+  const strictSubdomainAllowed = signDkimRaw({
     alg: 'rsa-sha256',
     canon: 'relaxed/relaxed',
     domain: 'beelte.test',
     selector: 'dkim',
     from: 'owner@sub.beelte.test',
     to: 'nod@beelte.test',
-    subject: 'Subdomain violates t=s',
-    body: 'Should fail t=s strict check.',
+    subject: 'Parent d= with i=@d and subdomain From',
+    body: 'Valid org alignment under RFC 6376 t=s.',
+    extraTags: 'i=@beelte.test',
   });
   assert.deepEqual(
     await verifyDkimSignature({
-      raw: strictSubdomainMismatch,
+      raw: strictSubdomainAllowed,
       fromAddress: 'owner@sub.beelte.test',
+      resolveTxt,
+    }),
+    { ok: true },
+  );
+
+  const strictIdentityMismatch = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'beelte.test',
+    selector: 'dkim',
+    from: 'owner@beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Subdomain i= violates t=s',
+    body: 'Should fail t=s strict i= check.',
+    extraTags: 'i=@sub.beelte.test',
+  });
+  assert.deepEqual(
+    await verifyDkimSignature({
+      raw: strictIdentityMismatch,
+      fromAddress: 'owner@beelte.test',
       resolveTxt,
     }),
     { ok: false, reason: 'auth_failed' },
   );
+
+  const oversizedHeaderList = signDkimRaw({
+    alg: 'rsa-sha256',
+    canon: 'relaxed/relaxed',
+    domain: 'beelte.test',
+    selector: 'dkim',
+    from: 'owner@beelte.test',
+    to: 'nod@beelte.test',
+    subject: 'Excessive h= list rejected',
+    body: 'DoS guard.',
+  });
+  const manyH = Buffer.from(
+    oversizedHeaderList
+      .toString('latin1')
+      .replace('h=from:to:subject:date:message-id;', `h=from:${'x-pad:'.repeat(300)}subject;`),
+    'latin1',
+  );
+  assert.equal(hasAlignedDkimSignature(extractRawHeaderLines(manyH), 'owner@beelte.test'), false);
 
   const unalignedDkim = signDkimRaw({
     alg: 'rsa-sha256',
@@ -3513,4 +3556,48 @@ test('RFC 6376 cryptographic DKIM verification accepts aligned RSA-SHA256 and Ed
   assert.equal(snap.bodyFetchCountByUid[unalignedUid] ?? 0, 0);
   assert.equal(dkimTransport.channels[0]!.diagnostics?.rejected?.auth_failed, 1);
   assert.equal(dkimTransport.channels[0]!.diagnostics?.rejected?.auth_missing, 1);
+
+  let dnsFailing = true;
+  const tempfailImap = await createDisposableImapServer({ user: 'nod@beelte.test', pass: 'pw' });
+  t.after(() => tempfailImap.close());
+  const tempfailTransport = createEmailTransport({
+    environment: createEmailEnv({
+      imapHost: tempfailImap.host,
+      imapPort: tempfailImap.port,
+      imapUser: 'nod@beelte.test',
+      imapPassword: 'pw',
+      smtpHost: smtp.host,
+      smtpPort: smtp.port,
+      smtpUser: 'r',
+      smtpPassword: 'p',
+      address: 'nod@beelte.test',
+      ownerEmails: ['owner@beelte.test'],
+    }),
+    resolveDkimTxt: async (qname) => {
+      if (dnsFailing) {
+        const err = Object.assign(new Error('Temporary DNS timeout'), { code: 'ETIMEOUT' });
+        throw err;
+      }
+      return resolveTxt(qname);
+    },
+    fallbackPollMs: 30_000,
+  });
+  t.after(() => tempfailTransport.close());
+  tempfailImap.injectMessage(mailcowStyleRsa);
+  const retryAccepted: string[] = [];
+  await tempfailTransport.poll!(async (message) => {
+    retryAccepted.push(message.text);
+    return 'committed';
+  });
+  assert.equal(retryAccepted.length, 0);
+  assert.equal(tempfailImap.inspect().inboxMessages.length, 1);
+  assert.equal(tempfailTransport.channels[0]!.diagnostics?.rejected?.auth_failed ?? 0, 0);
+
+  dnsFailing = false;
+  await tempfailTransport.poll!(async (message) => {
+    retryAccepted.push(message.text);
+    return 'committed';
+  });
+  assert.deepEqual(retryAccepted, ['Check my calendar tomorrow.']);
+  assert.equal(tempfailImap.inspect().inboxMessages.length, 0);
 });

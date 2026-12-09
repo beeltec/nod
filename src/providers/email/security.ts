@@ -31,10 +31,12 @@ const domainSyntax = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const selectorSyntax = /^[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?$/i;
 const ed25519SpkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 const maxDkimCandidates = 5;
+const maxDkimSignedHeaders = 256;
 const dkimDnsTimeoutMs = 5000;
 const dkimCacheMaxEntries = 256;
 const dkimCacheHitTtlMs = 5 * 60 * 1000;
 const dkimCacheMissTtlMs = 30 * 1000;
+const dkimDnsPermanentCodes = new Set(['ENOTFOUND', 'ENODATA']);
 const dkimDnsCache = new Map<string, { expiresAt: number; records: string[][] | null }>();
 
 function escapeRegex(value: string): string {
@@ -521,6 +523,7 @@ interface ParsedDkimSignature {
   headerCanon: 'simple' | 'relaxed';
   bodyCanon: 'simple' | 'relaxed';
   domain: string;
+  identityDomain?: string;
   selector: string;
   signedHeaders: string[];
   bodyHash: Buffer;
@@ -562,11 +565,16 @@ function parseDkimSignatureHeader(
   if (!domainsAligned(domain, fromDomain)) return null;
 
   const identity = tags.get('i');
+  let identityDomain: string | undefined;
   if (identity !== undefined) {
-    const identityDomain = extractDomainFromProperty(identity);
-    if (!identityDomain || (identityDomain !== domain && !identityDomain.endsWith(`.${domain}`))) {
+    const parsedIdentityDomain = extractDomainFromProperty(identity);
+    if (
+      !parsedIdentityDomain ||
+      (parsedIdentityDomain !== domain && !parsedIdentityDomain.endsWith(`.${domain}`))
+    ) {
       return null;
     }
+    identityDomain = parsedIdentityDomain;
   }
 
   const selector = tags.get('s')?.replace(/\.$/, '') ?? '';
@@ -611,7 +619,7 @@ function parseDkimSignatureHeader(
     .split(':')
     .map((name) => name.trim().toLowerCase())
     .filter(Boolean);
-  if (!signedHeaders.includes('from')) return null;
+  if (signedHeaders.length > maxDkimSignedHeaders || !signedHeaders.includes('from')) return null;
 
   const bhClean = (tags.get('bh') ?? '').replace(/\s+/g, '');
   const bClean = (tags.get('b') ?? '').replace(/\s+/g, '');
@@ -632,6 +640,7 @@ function parseDkimSignatureHeader(
     headerCanon,
     bodyCanon,
     domain,
+    ...(identityDomain ? { identityDomain } : {}),
     selector,
     signedHeaders,
     bodyHash,
@@ -743,34 +752,51 @@ function stripSignatureTagValue(exactDkimHeader: string): string {
   return `${namePart}${stripped}`;
 }
 
+type DkimDnsResult =
+  { kind: 'ok'; records: string[][] } | { kind: 'not_found' } | { kind: 'tempfail' };
+
+function isPermanentDnsMiss(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && dkimDnsPermanentCodes.has(code);
+}
+
 async function resolveDkimTxtRecords(
   qname: string,
   customResolver?: DkimTxtResolver,
-): Promise<string[][] | null> {
+): Promise<DkimDnsResult> {
   if (customResolver) {
     try {
-      return await customResolver(qname);
-    } catch {
-      return null;
+      const records = await customResolver(qname);
+      return records.length ? { kind: 'ok', records } : { kind: 'not_found' };
+    } catch (error) {
+      return isPermanentDnsMiss(error) ? { kind: 'not_found' } : { kind: 'tempfail' };
     }
   }
   const now = Date.now();
   const cached = dkimDnsCache.get(qname);
   if (cached && cached.expiresAt > now) {
-    return cached.records;
+    return cached.records?.length ? { kind: 'ok', records: cached.records } : { kind: 'not_found' };
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let records: string[][] | null = null;
+  let result: DkimDnsResult;
   try {
-    records = await Promise.race([
-      dnsResolveTxt(qname),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), dkimDnsTimeoutMs);
+    const resolved = await Promise.race([
+      dnsResolveTxt(qname).then((records) => ({ kind: 'done' as const, records })),
+      new Promise<{ kind: 'timeout' }>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: 'timeout' }), dkimDnsTimeoutMs);
         timer.unref();
       }),
     ]);
-  } catch {
-    records = null;
+    if (resolved.kind === 'timeout') {
+      return { kind: 'tempfail' };
+    }
+    result = resolved.records.length
+      ? { kind: 'ok', records: resolved.records }
+      : { kind: 'not_found' };
+  } catch (error) {
+    if (!isPermanentDnsMiss(error)) return { kind: 'tempfail' };
+    result = { kind: 'not_found' };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -779,16 +805,15 @@ async function resolveDkimTxtRecords(
     if (oldest !== undefined) dkimDnsCache.delete(oldest);
   }
   dkimDnsCache.set(qname, {
-    expiresAt: now + (records ? dkimCacheHitTtlMs : dkimCacheMissTtlMs),
-    records,
+    expiresAt: now + (result.kind === 'ok' ? dkimCacheHitTtlMs : dkimCacheMissTtlMs),
+    records: result.kind === 'ok' ? result.records : null,
   });
-  return records;
+  return result;
 }
 
 function verifyWithDnsRecord(input: {
   recordText: string;
   sig: ParsedDkimSignature;
-  fromDomain: string;
   signedData: Buffer;
 }): boolean {
   const tags = parseTagValueList(input.recordText);
@@ -824,7 +849,13 @@ function verifyWithDnsRecord(input: {
       .split(':')
       .map((item) => item.trim().toLowerCase())
       .filter(Boolean);
-    if (flags.includes('s') && input.sig.domain !== input.fromDomain) return false;
+    if (
+      flags.includes('s') &&
+      input.sig.identityDomain &&
+      input.sig.identityDomain !== input.sig.domain
+    ) {
+      return false;
+    }
   }
 
   const publicKeyClean = (tags.get('p') ?? '').replace(/\s+/g, '');
@@ -841,7 +872,8 @@ function verifyWithDnsRecord(input: {
     const der = keyBytes.length === 32 ? Buffer.concat([ed25519SpkiPrefix, keyBytes]) : keyBytes;
     const publicKey = createPublicKey({ key: der, format: 'der', type: 'spki' });
     if (publicKey.asymmetricKeyType !== 'ed25519') return false;
-    return cryptoVerify(null, input.signedData, publicKey, input.sig.signature);
+    const headerDigest = createHash('sha256').update(input.signedData).digest();
+    return cryptoVerify(null, headerDigest, publicKey, input.sig.signature);
   } catch {
     return false;
   }
@@ -852,16 +884,27 @@ export async function verifyDkimSignature(input: {
   fromAddress: string;
   resolveTxt?: DkimTxtResolver;
   nowMs?: number;
-}): Promise<{ ok: true } | { ok: false; reason: 'auth_failed' | 'auth_missing' }> {
+}): Promise<
+  { ok: true } | { ok: false; reason: 'auth_failed' | 'auth_missing' | 'auth_tempfail' }
+> {
   const normalizedFrom = normalizeEmailAddress(input.fromAddress);
   if (!normalizedFrom) return { ok: false, reason: 'auth_failed' };
   const fromDomain = normalizedFrom.slice(normalizedFrom.indexOf('@') + 1);
   const nowSeconds = Math.floor((input.nowMs ?? Date.now()) / 1000);
   const { headers, body } = splitExactRawMessage(input.raw);
-  const fromCount = headers.filter((header) => header.key === 'from').length;
-  if (fromCount !== 1) return { ok: false, reason: 'auth_failed' };
+  const headerIndicesByKey = new Map<string, number[]>();
+  for (let idx = 0; idx < headers.length; idx++) {
+    const key = headers[idx]!.key;
+    const list = headerIndicesByKey.get(key);
+    if (list) list.push(idx);
+    else headerIndicesByKey.set(key, [idx]);
+  }
+  if ((headerIndicesByKey.get('from')?.length ?? 0) !== 1) {
+    return { ok: false, reason: 'auth_failed' };
+  }
 
   let sawCandidate = false;
+  let sawTempfail = false;
   let checked = 0;
   for (const header of headers) {
     if (header.key !== 'dkim-signature') continue;
@@ -880,18 +923,18 @@ export async function verifyDkimSignature(input: {
       continue;
     }
 
-    const usedIndices = new Set<number>();
+    const cursors = new Map<string, number>();
     const signedLines: string[] = [];
     let signedFrom = false;
     for (const fieldName of parsed.signedHeaders) {
-      for (let idx = headers.length - 1; idx >= 0; idx--) {
-        if (usedIndices.has(idx)) continue;
-        if (headers[idx]!.key !== fieldName) continue;
-        usedIndices.add(idx);
-        if (fieldName === 'from') signedFrom = true;
-        signedLines.push(`${canonicalizeHeader(headers[idx]!.exact, parsed.headerCanon)}\r\n`);
-        break;
-      }
+      const list = headerIndicesByKey.get(fieldName);
+      if (!list) continue;
+      const pos = cursors.get(fieldName) ?? list.length - 1;
+      if (pos < 0) continue;
+      cursors.set(fieldName, pos - 1);
+      const idx = list[pos]!;
+      if (fieldName === 'from') signedFrom = true;
+      signedLines.push(`${canonicalizeHeader(headers[idx]!.exact, parsed.headerCanon)}\r\n`);
     }
     if (!signedFrom) continue;
 
@@ -900,17 +943,22 @@ export async function verifyDkimSignature(input: {
     const signedData = Buffer.from(signedLines.join(''), 'latin1');
 
     const qname = `${parsed.selector}._domainkey.${parsed.domain}`;
-    const txtRecords = await resolveDkimTxtRecords(qname, input.resolveTxt);
-    if (!txtRecords?.length) continue;
+    const dnsResult = await resolveDkimTxtRecords(qname, input.resolveTxt);
+    if (dnsResult.kind === 'tempfail') {
+      sawTempfail = true;
+      continue;
+    }
+    if (dnsResult.kind === 'not_found') continue;
 
-    for (const chunks of txtRecords) {
+    for (const chunks of dnsResult.records) {
       const recordText = chunks.join('');
-      if (verifyWithDnsRecord({ recordText, sig: parsed, fromDomain, signedData })) {
+      if (verifyWithDnsRecord({ recordText, sig: parsed, signedData })) {
         return { ok: true };
       }
     }
   }
 
+  if (sawTempfail) return { ok: false, reason: 'auth_tempfail' };
   return sawCandidate
     ? { ok: false, reason: 'auth_failed' }
     : { ok: false, reason: 'auth_missing' };

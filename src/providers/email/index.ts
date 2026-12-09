@@ -1149,6 +1149,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
         });
         if (!isCurrent()) return;
         if (!dkimResult.ok) {
+          if (dkimResult.reason === 'auth_tempfail') return;
           await rejectAndAdvance(dkimResult.reason);
           continue;
         }
