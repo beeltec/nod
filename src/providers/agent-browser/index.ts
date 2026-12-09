@@ -970,7 +970,7 @@ export function createAgentBrowserComputer(options: {
       initScript,
       '--json',
       '--idle-timeout',
-      '86400s',
+      '2400s',
     ];
     const environment = {
       cwd: runtimeRoot,

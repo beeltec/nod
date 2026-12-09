@@ -114,7 +114,7 @@ const rasterTypes = new Set([
 export const boss = new PgBoss({
   connectionString: databaseUrl,
   schema: process.env.PGBOSS_SCHEMA || 'pgboss',
-  max: Math.min(10, Math.max(2, poolSize(process.env.DATABASE_POOL_MAX, 12))),
+  max: Math.min(4, Math.max(2, poolSize(process.env.DATABASE_POOL_MAX, 6))),
 });
 async function cardPictures(
   presentation: Presentation | undefined,

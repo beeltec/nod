@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { authorizeOpenRouter } from './authorize.ts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
@@ -1137,20 +1138,7 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
           } as Model<Api>);
         });
     },
-    authorize({ redirectUri }) {
-      const state = random();
-      const verifier = random();
-      const challenge = createHash('sha256').update(verifier).digest('base64url');
-      const url = new URL('https://openrouter.ai/auth');
-      url.search = new URLSearchParams({
-        callback_url: redirectUri,
-        state,
-        code_challenge: challenge,
-        code_challenge_method: 'S256',
-        key_label: 'Nod',
-      }).toString();
-      return { url: url.toString(), state, secret: { state, verifier, redirectUri } };
-    },
+    authorize: authorizeOpenRouter,
     async exchange(_provider, secret, callback) {
       const s = z
         .object({ state: z.string(), verifier: z.string(), redirectUri: z.string() })

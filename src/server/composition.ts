@@ -1,6 +1,13 @@
 import { transaction } from './transaction.ts';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import {
+  composioEmailIdentity,
+  composioReconnectableServices,
+  composioToolkits,
+  parseComposioProxyOrigin,
+} from '../providers/composio/metadata.ts';
+import { authorizeOpenRouter } from '../providers/pi/authorize.ts';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -83,15 +90,7 @@ import { createN8nTraces } from '../providers/n8n/traces.ts';
 import { createOtlpTelemetry } from '../providers/otlp/telemetry.ts';
 import type { UsageTelemetry } from '../ports/provider-usage.ts';
 import { agentModels, defaultEffort, defaultModel } from '../shared/model-defaults.ts';
-import { createChatSdkTransport } from '../providers/chat-sdk/index.ts';
-import { createWhatsAppLinkedTransport } from '../providers/chat-sdk/whatsapp.ts';
-import { combineMessagingTransports } from '../providers/chat-sdk/combined.ts';
-import { createChatSdkSetupVerifier } from '../providers/chat-sdk/settings.ts';
-import { createEmailTransport } from '../providers/email/index.ts';
-import { createEmailSetupVerifier } from '../providers/email/settings.ts';
 import { createContainerBrowserComputer } from '../providers/container-browser/index.ts';
-import { createComposioProvider } from '../providers/composio/integrations.ts';
-import { createComposioProxy } from '../providers/composio/proxy.ts';
 import {
   createDiscoveredTransport,
   ownerAddress,
@@ -118,17 +117,14 @@ import {
 import { createPreferencesStore, isQuietTime } from './preferences.ts';
 import { registerSpeechSettings } from './speech-settings.ts';
 import { createImageAnalysis } from './images.ts';
-import { createPiModelBackend } from '../providers/pi/models.ts';
+import type { ModelBackend } from '../ports/models.ts';
 import { createModelService, endpointAddress, modelKeyCredential } from './models.ts';
 import { createIntegrationBrowser } from './integration-browser.ts';
 import { createIntegrationIdentityCheckpoint } from './integration-identity.ts';
-import { createPiAgent } from '../providers/pi/index.ts';
-import { createSkillLibrary } from '../providers/pi/skills.ts';
 import { createFeedbackActivity, parseFeedbackActivity } from '../shared/feedback-activity.ts';
 import { createFeedbackLog } from './feedback-log.ts';
 import { createFeedbackRedactor } from './feedback-redaction.ts';
 import { withFailureLog, type FailureLogSink } from './failure-log.ts';
-import { createPiMemoryCurator } from '../providers/pi/memory-curator.ts';
 import { createPublicLinkPreviewProvider } from '../providers/public-web/link-preview.ts';
 import { createGoogleFlights } from '../providers/google-flights.ts';
 import type { FlightSearch } from '../ports/flights.ts';
@@ -286,7 +282,7 @@ export interface ApplicationAdapters {
   messagingSetup?: {
     verifier: ChannelSetupVerifier;
     managed?: ReturnType<typeof managedChannelEnvironment>;
-    create(environment: Record<string, string>): MessagingTransport;
+    create(environment: Record<string, string>): MessagingTransport | Promise<MessagingTransport>;
   };
   model: {
     provider: string;
@@ -362,6 +358,207 @@ export function modelEnvironment(
   };
 }
 
+function lazyPiModelBackend(): ModelBackend {
+  let instance: Promise<ModelBackend> | undefined;
+  const load = () =>
+    (instance ??= import('../providers/pi/models.ts')
+      .then((m) => m.createPiModelBackend())
+      .catch((error) => {
+        instance = undefined;
+        throw error;
+      }));
+  return {
+    connectKey: (provider, credential) =>
+      load().then((backend) => {
+        if (!backend.connectKey) throw new Error('Key connection is unavailable.');
+        return backend.connectKey(provider, credential);
+      }),
+    signIn: (input) => load().then((backend) => backend.signIn(input)),
+    catalog: (provider, method, credential) =>
+      load().then((backend) => backend.catalog(provider, method, credential)),
+    authorize: authorizeOpenRouter,
+    exchange: (provider, secret, callback) =>
+      load().then((backend) => backend.exchange(provider, secret, callback)),
+    refresh: (credential) => load().then((backend) => backend.refresh(credential)),
+  };
+}
+
+function lazyPiAgent(
+  options: Parameters<typeof import('../providers/pi/index.ts').createPiAgent>[0],
+): Agent {
+  let instance: Promise<Agent> | undefined;
+  const load = () =>
+    (instance ??= import('../providers/pi/index.ts')
+      .then((m) => m.createPiAgent(options))
+      .catch((error) => {
+        instance = undefined;
+        throw error;
+      }));
+  return {
+    open: (sessionOptions) => load().then((agent) => agent.open(sessionOptions)),
+    dispose: () =>
+      instance
+        ? instance.then(
+            (agent) => agent.dispose(),
+            () => undefined,
+          )
+        : undefined,
+  };
+}
+
+function lazyPiMemoryCurator(
+  options: Parameters<typeof import('../providers/pi/memory-curator.ts').createPiMemoryCurator>[0],
+): MemoryCurator {
+  let instance: Promise<MemoryCurator> | undefined;
+  const load = () =>
+    (instance ??= import('../providers/pi/memory-curator.ts')
+      .then((m) => m.createPiMemoryCurator(options))
+      .catch((error) => {
+        instance = undefined;
+        throw error;
+      }));
+  return {
+    get id() {
+      return `pi:${options.provider}`;
+    },
+    get configured() {
+      return Boolean(options.configured ? options.configured() : options.apiKey);
+    },
+    curate: (request, signal, report) =>
+      load().then((curator) => curator.curate(request, signal, report)),
+  };
+}
+
+function lazyChannelSetupVerifier(): ChannelSetupVerifier {
+  let chatSdk: Promise<ChannelSetupVerifier> | undefined;
+  let email: Promise<ChannelSetupVerifier> | undefined;
+  const loadChatSdk = () =>
+    (chatSdk ??= import('../providers/chat-sdk/settings.ts')
+      .then((m) => m.createChatSdkSetupVerifier())
+      .catch((error) => {
+        chatSdk = undefined;
+        throw error;
+      }));
+  const loadEmail = () =>
+    (email ??= import('../providers/email/settings.ts')
+      .then((m) => m.createEmailSetupVerifier())
+      .catch((error) => {
+        email = undefined;
+        throw error;
+      }));
+  return {
+    verify: (provider, input) =>
+      (provider === 'email' ? loadEmail() : loadChatSdk()).then((verifier) =>
+        verifier.verify(provider, input),
+      ),
+    register: (provider, configuration) =>
+      provider === 'email'
+        ? Promise.resolve()
+        : loadChatSdk().then((verifier) => verifier.register?.(provider, configuration)),
+    unregister: (provider, environment) =>
+      provider === 'email'
+        ? Promise.resolve()
+        : loadChatSdk().then((verifier) => verifier.unregister?.(provider, environment)),
+  };
+}
+
+function lazyComposio(
+  proxyOptions: Parameters<typeof import('../providers/composio/proxy.ts').createComposioProxy>[0],
+) {
+  parseComposioProxyOrigin(proxyOptions.url);
+  let loaded:
+    | {
+        proxy: ReturnType<typeof import('../providers/composio/proxy.ts').createComposioProxy>;
+        provider: IntegrationProvider;
+      }
+    | undefined;
+  let loading: Promise<NonNullable<typeof loaded>> | undefined;
+  const load = () =>
+    (loading ??= Promise.all([
+      import('../providers/composio/proxy.ts'),
+      import('../providers/composio/integrations.ts'),
+    ])
+      .then(([proxyModule, integrationsModule]) => {
+        const proxy = proxyModule.createComposioProxy(proxyOptions);
+        const provider = integrationsModule.createComposioProvider({ proxy });
+        loaded = { proxy, provider };
+        return loaded;
+      })
+      .catch((error) => {
+        loading = undefined;
+        throw error;
+      }));
+  const activity: NonNullable<IntegrationProvider['activity']> = {
+    gmail: {
+      read: (accountId, input, signal) =>
+        load().then(({ provider }) => provider.activity!.gmail.read(accountId, input, signal)),
+      identity: composioEmailIdentity,
+    },
+    googlecalendar: {
+      read: (accountId, input, signal) =>
+        load().then(({ provider }) =>
+          provider.activity!.googlecalendar.read(accountId, input, signal),
+        ),
+      changeToken: (accountId, signal) =>
+        load().then(({ provider }) =>
+          provider.activity!.googlecalendar.changeToken!(accountId, signal),
+        ),
+      identity: composioEmailIdentity,
+    },
+  };
+  const provider: IntegrationProvider = {
+    id: 'composio',
+    configured: true,
+    supportedServices: composioToolkits,
+    get configurationId() {
+      return loaded?.provider.configurationId;
+    },
+    ownsConnectionUrl: (url) =>
+      loaded?.provider.ownsConnectionUrl?.(url) ?? proxyOptions.browser?.owns(url) ?? false,
+    connectionBackoff: () => loaded?.provider.connectionBackoff?.(),
+    listServices: () => load().then(({ provider }) => provider.listServices!()),
+    webhooksConfigured: false,
+    supportsSubscriptions: [],
+    authorize: (owner, service, callbackUrl) =>
+      load().then(({ provider }) => provider.authorize!(owner, service, callbackUrl)),
+    connectionStatus: (owner, url, signal) =>
+      load().then(({ provider }) => provider.connectionStatus!(owner, url, signal)),
+    createSession: (owner, accounts, signal) =>
+      load().then(({ provider }) => provider.createSession(owner, accounts, signal)),
+    deleteSession: (id) => load().then(({ provider }) => provider.deleteSession(id)),
+    supportsReconnect: (service) => composioReconnectableServices.includes(service),
+    reconnectAccount: (owner, service, accountId, callbackUrl) =>
+      load().then(({ provider }) =>
+        provider.reconnectAccount!(owner, service, accountId, callbackUrl),
+      ),
+    inspectAccount: (id, owner, options) =>
+      load().then(({ provider }) => provider.inspectAccount(id, owner, options)),
+    deleteAccount: (id, owner) => load().then(({ provider }) => provider.deleteAccount(id, owner)),
+    sentEmails: (accountId, signal) =>
+      load().then(({ provider }) => provider.sentEmails!(accountId, signal)),
+    inboxSnippets: (accountId, signal) =>
+      load().then(({ provider }) => provider.inboxSnippets!(accountId, signal)),
+    inboxThreads: (accountId, signal) =>
+      load().then(({ provider }) => provider.inboxThreads!(accountId, signal)),
+    activity,
+    pollInbox: (accountId, cursor, signal) =>
+      load().then(({ provider }) => provider.pollInbox!(accountId, cursor, signal)),
+    parseCallback: (query, pending) =>
+      load().then(({ provider }) => provider.parseCallback(query, pending)),
+    subscribe: (owner, service, accountId) =>
+      load().then(({ provider }) => provider.subscribe(owner, service, accountId)),
+    unsubscribe: (id) => load().then(({ provider }) => provider.unsubscribe(id)),
+    verifyWebhook: (body, headers) =>
+      load().then(({ provider }) => provider.verifyWebhook(body, headers)),
+    matchesSubscription: (service, trigger) =>
+      loaded ? loaded.provider.matchesSubscription(service, trigger) : false,
+  };
+  return {
+    initialize: () => load().then(({ proxy }) => proxy.initialize()),
+    provider,
+  };
+}
+
 export function createDefaultAdapters(
   env: Record<string, string | undefined> = process.env,
   computer?: { ready(signal?: AbortSignal): Promise<void>; available(): boolean },
@@ -388,7 +585,7 @@ export function createDefaultAdapters(
     database: pool,
     ownerId,
     keyStore,
-    backend: createPiModelBackend(),
+    backend: lazyPiModelBackend(),
     origin: publicOrigin,
     desktop: desktopMode,
     bootstrap,
@@ -430,7 +627,7 @@ export function createDefaultAdapters(
     capturing: () => traces.capturing(),
     capture: (...args: Parameters<typeof traces.capture>) => traces.capture(...args),
   };
-  const modelCurator = createPiMemoryCurator({
+  const modelCurator = lazyPiMemoryCurator({
     get provider() {
       return models.current.provider;
     },
@@ -438,7 +635,7 @@ export function createDefaultAdapters(
     configured: () => models.configured,
     traces,
   });
-  const selectedCurator = createPiMemoryCurator({
+  const selectedCurator = lazyPiMemoryCurator({
     get provider() {
       return models.current.provider;
     },
@@ -522,7 +719,7 @@ export function createDefaultAdapters(
   const integrationBrowser = createIntegrationBrowser(
     desktopMode ? undefined : { origin: publicOrigin },
   );
-  const integrationProxy = createComposioProxy({
+  const composio = lazyComposio({
     dataRoot,
     ownerId,
     keyStore,
@@ -530,16 +727,16 @@ export function createDefaultAdapters(
     browser: integrationBrowser,
     url: !desktopMode || env.NOD_DESKTOP_USER_DATA ? env.NOD_COMPOSIO_PROXY_URL : undefined,
   });
-  const integrations = createComposioProvider({ proxy: integrationProxy });
+  const integrations = composio.provider;
   return {
     ...(analyticsEnabled(env) ? { analytics: createPostHogAnalytics() } : {}),
     telemetry: createOtlpTelemetry(env.OTEL_EXPORTER_OTLP_ENDPOINT),
     initialize: async () => {
       await models.initialize();
-      await integrationProxy.initialize();
+      await composio.initialize();
     },
     models,
-    agent: createPiAgent({
+    agent: lazyPiAgent({
       resolve: (choice) => models.candidates(choice),
       provider,
       model,
@@ -587,7 +784,7 @@ export function createDefaultAdapters(
     integrationBrowser,
     keyStore,
     memoryCurator: modelCurator,
-    recallCurator: createPiMemoryCurator({
+    recallCurator: lazyPiMemoryCurator({
       get provider() {
         return models.current.provider;
       },
@@ -595,7 +792,7 @@ export function createDefaultAdapters(
       configured: () => models.configured,
       traces,
     }),
-    trustCurator: createPiMemoryCurator({
+    trustCurator: lazyPiMemoryCurator({
       get provider() {
         return models.current.provider;
       },
@@ -603,7 +800,7 @@ export function createDefaultAdapters(
       configured: () => models.hasClassificationModel(true),
       traces: captureOnly,
     }),
-    classificationCurator: createPiMemoryCurator({
+    classificationCurator: lazyPiMemoryCurator({
       get provider() {
         return models.current.provider;
       },
@@ -611,7 +808,7 @@ export function createDefaultAdapters(
       configured: () => models.hasClassificationModel(),
       traces: captureOnly,
     }),
-    imageCurator: createPiMemoryCurator({
+    imageCurator: lazyPiMemoryCurator({
       get provider() {
         return models.current.provider;
       },
@@ -623,74 +820,66 @@ export function createDefaultAdapters(
     decisions,
     trustModel,
     trustDecisions,
-    messagingSetup: (() => {
-      const chatSdkVerifier = createChatSdkSetupVerifier();
-      const emailVerifier = createEmailSetupVerifier();
-      const verifier: ChannelSetupVerifier = {
-        verify: (channelProvider, input) =>
-          channelProvider === 'email'
-            ? emailVerifier.verify(channelProvider, input)
-            : chatSdkVerifier.verify(channelProvider, input),
-        register: (channelProvider, channelConfiguration) =>
-          channelProvider === 'email'
-            ? Promise.resolve()
-            : (chatSdkVerifier.register?.(channelProvider, channelConfiguration) ??
-              Promise.resolve()),
-        unregister: (channelProvider, channelEnvironment) =>
-          channelProvider === 'email'
-            ? Promise.resolve()
-            : (chatSdkVerifier.unregister?.(channelProvider, channelEnvironment) ??
-              Promise.resolve()),
-      };
-      return {
-        verifier,
-        managed: managedChannelEnvironment(env),
-        create: (environment) => {
-          const configured = { ...env, ...environment };
-          const mode =
-            environment.WHATSAPP_MODE ??
-            (environment.WHATSAPP_ENABLED === 'true' && environment.WHATSAPP_ACCESS_TOKEN
-              ? 'cloud'
-              : configured.WHATSAPP_MODE);
-          const linkedWhatsApp =
-            configured.WHATSAPP_ENABLED === 'true' &&
-            configured.WHATSAPP_POLICY_CONFIRMED === 'true' &&
-            ['linked', 'bot', 'self-chat'].includes(mode ?? '');
-          const transports: MessagingTransport[] = [
-            createChatSdkTransport(
-              pool,
-              linkedWhatsApp ? { ...configured, WHATSAPP_ENABLED: 'false' } : configured,
-            ),
-            ...(linkedWhatsApp
-              ? [
-                  createWhatsAppLinkedTransport({
-                    allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
-                    allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
-                    store: createChannelSessionStore({
-                      pool,
-                      ownerId,
-                      keyStore,
-                      provider: 'whatsapp',
-                    }),
-                    onDrop: (drop) =>
-                      logFailure('channel_message_dropped', null, {
-                        provider: 'whatsapp',
-                        ...drop,
-                      }),
+    messagingSetup: {
+      verifier: lazyChannelSetupVerifier(),
+      managed: managedChannelEnvironment(env),
+      create: async (environment) => {
+        const configured = { ...env, ...environment };
+        const mode =
+          environment.WHATSAPP_MODE ??
+          (environment.WHATSAPP_ENABLED === 'true' && environment.WHATSAPP_ACCESS_TOKEN
+            ? 'cloud'
+            : configured.WHATSAPP_MODE);
+        const linkedWhatsApp =
+          configured.WHATSAPP_ENABLED === 'true' &&
+          configured.WHATSAPP_POLICY_CONFIRMED === 'true' &&
+          ['linked', 'bot', 'self-chat'].includes(mode ?? '');
+        const emailEnabled = configured.EMAIL_ENABLED === 'true';
+        const { createChatSdkTransport } = await import('../providers/chat-sdk/index.ts');
+        if (!linkedWhatsApp && !emailEnabled) return createChatSdkTransport(pool, configured);
+        const [{ combineMessagingTransports }, whatsAppModule, emailModule] = await Promise.all([
+          import('../providers/chat-sdk/combined.ts'),
+          linkedWhatsApp ? import('../providers/chat-sdk/whatsapp.ts') : Promise.resolve(undefined),
+          emailEnabled ? import('../providers/email/index.ts') : Promise.resolve(undefined),
+        ]);
+        const transports: MessagingTransport[] = [
+          createChatSdkTransport(
+            pool,
+            linkedWhatsApp ? { ...configured, WHATSAPP_ENABLED: 'false' } : configured,
+          ),
+          ...(whatsAppModule
+            ? [
+                whatsAppModule.createWhatsAppLinkedTransport({
+                  allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
+                  allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
+                  store: createChannelSessionStore({
+                    pool,
+                    ownerId,
+                    keyStore,
+                    provider: 'whatsapp',
                   }),
-                ]
-              : []),
-            createEmailTransport({
-              environment: configured,
-              store: createChannelSessionStore({ pool, ownerId, keyStore, provider: 'email' }),
-              onDrop: (drop) =>
-                logFailure('channel_message_dropped', null, { provider: 'email', ...drop }),
-            }),
-          ];
-          return combineMessagingTransports(...transports);
-        },
-      };
-    })(),
+                  onDrop: (drop) =>
+                    logFailure('channel_message_dropped', null, {
+                      provider: 'whatsapp',
+                      ...drop,
+                    }),
+                }),
+              ]
+            : []),
+          ...(emailModule
+            ? [
+                emailModule.createEmailTransport({
+                  environment: configured,
+                  store: createChannelSessionStore({ pool, ownerId, keyStore, provider: 'email' }),
+                  onDrop: (drop) =>
+                    logFailure('channel_message_dropped', null, { provider: 'email', ...drop }),
+                }),
+              ]
+            : []),
+        ];
+        return combineMessagingTransports(...transports);
+      },
+    },
     linkPreviews: createPublicLinkPreviewProvider(),
     flights: createGoogleFlights(),
     onboardingEmail: createN8nOnboardingEmail({
@@ -906,7 +1095,7 @@ async function initializeApplication(
     for (const value of values) if (!secrets.includes(value)) secrets.push(value);
   });
   const memoryCurator =
-    adapters.memoryCurator ?? createPiMemoryCurator({ provider: adapters.model.provider });
+    adapters.memoryCurator ?? lazyPiMemoryCurator({ provider: adapters.model.provider });
   const ledger = createLedger({
     pool,
     ownerId,
@@ -944,6 +1133,7 @@ async function initializeApplication(
       : undefined;
   };
   const mailCheck = createMailCheck({ curator, decisions });
+  const { createSkillLibrary } = await import('../providers/pi/skills.ts');
   const skillLibrary = createSkillLibrary(
     [
       fileURLToPath(new URL('../runtime/skills/', import.meta.url)),
@@ -2997,7 +3187,7 @@ async function initializeApplication(
           (await channels?.cancelPairing(pairingId, restart)) ?? false,
         apply: async (environment) => {
           if (!channels) throw new Error('Messaging is not ready.');
-          await channels.replaceTransport(setup.create(environment));
+          await channels.replaceTransport(await setup.create(environment));
         },
         observed: () => {
           const consent = analytics.consent(ownerId);
@@ -3026,7 +3216,7 @@ async function initializeApplication(
       channelSettings.registerRoutes(app);
     }
     const messaging = setup
-      ? setup.create(await channelSettings!.environment())
+      ? await setup.create(await channelSettings!.environment())
       : adapters.messaging!;
     channels = await createChannels(pool, {
       admission,
