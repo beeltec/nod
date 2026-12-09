@@ -183,6 +183,7 @@ export function createChatSdkSetupVerifier(
             },
           };
         }
+        if (provider !== 'whatsapp') throw new ChannelSetupFailure('invalid_input');
         const linked = z
           .object({ mode: z.literal('linked'), policyConfirmed: z.literal(true) })
           .strict()

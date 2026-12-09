@@ -111,6 +111,7 @@ const channels: Record<string, string> = {
   web: 'Nod web',
   telegram: 'Telegram',
   whatsapp: 'WhatsApp',
+  email: 'Email',
 };
 
 const archivedKey = (item: MemoryArchived) => `${item.path}@${item.archived}`;

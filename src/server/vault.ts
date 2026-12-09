@@ -220,7 +220,13 @@ async function verifyKey(pool: Pool, key: Buffer) {
                 : name === 'channel_settings'
                   ? ['nod-channel-settings-v1', entry.owner_id!, entry.provider!]
                   : name === 'channel_session_keys'
-                    ? ['nod', 'channel-session', entry.owner_id!, 'whatsapp', entry.slot!]
+                    ? [
+                        'nod',
+                        'channel-session',
+                        entry.owner_id!,
+                        entry.provider || 'whatsapp',
+                        entry.slot!,
+                      ]
                     : ['nod-vault-v1', entry.owner_id!, entry.origin!, entry.id!];
           try {
             openVaultValue(key, associated, entry.ciphertext!);

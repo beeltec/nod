@@ -6,7 +6,11 @@ import { navigate } from '../lib/navigation';
 import { ChoiceBadge, ChoiceCopy } from './answer-choices';
 import { ChevronRight } from './icons';
 
-const names: Record<ChannelProvider, string> = { telegram: 'Telegram', whatsapp: 'WhatsApp' };
+const names: Record<ChannelProvider, string> = {
+  telegram: 'Telegram',
+  whatsapp: 'WhatsApp',
+  email: 'Email',
+};
 
 export function PhoneOfferCard({
   offer,
@@ -34,7 +38,7 @@ export function PhoneOfferCard({
     setError('');
     try {
       await post('/api/phone-offer', { choice });
-      capture('phone_offer_answered', { choice, path });
+      if (choice !== 'email') capture('phone_offer_answered', { choice, path });
       onAnswered?.();
       if (choice !== 'not_now') navigate(`/channels?connect=${choice}`);
     } catch (cause) {

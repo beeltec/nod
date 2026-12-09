@@ -2148,7 +2148,9 @@ async function initializeApplication(
         event: 'owner_message_accepted',
         properties: {
           channel:
-            source === 'web' || source === 'telegram' || source === 'whatsapp' ? source : 'other',
+            source === 'web' || source === 'telegram' || source === 'whatsapp' || source === 'email'
+              ? source
+              : 'other',
         },
       });
     };
@@ -3064,6 +3066,7 @@ async function initializeApplication(
         attachments,
         onInserted,
         stopSignal,
+        prompt,
       ) =>
         (
           await userMessages.submit(text, attachments, {
@@ -3075,8 +3078,19 @@ async function initializeApplication(
             answer,
             onInserted,
             stopSignal,
+            ...(prompt !== undefined ? { prompt } : {}),
           })
         ).turnId,
+      submitEvent: ({ prompt, sourceId, client, channel, channelSourceId, attachments }) =>
+        enqueueTurn(prompt, {
+          source: 'event',
+          sourceId,
+          client,
+          channel,
+          channelSourceId,
+          background: true,
+          attachments,
+        }),
       stopSignal,
       messageAccepted: ownerMessageAccepted,
       answer: (text, channel, replyToMessageId) =>

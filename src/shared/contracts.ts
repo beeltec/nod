@@ -4,6 +4,7 @@ import type { TrustBecause } from './trust';
 import type { AnswerChoices } from './answer-choices';
 import type { ModelIssue, ModelSelection, WorkKind } from './models';
 import type { ArtifactType } from './attachment-kind';
+import type { EmailSecurityMode, EmailSenderMode } from './email-policy';
 export type TurnStatus = 'queued' | 'running' | 'succeeded' | 'waiting' | 'failed' | 'cancelled';
 export interface Artifact {
   id: string;
@@ -413,7 +414,37 @@ export interface Preferences {
   proactivePaused: boolean;
   localFilesEnabled: boolean;
 }
-export type ChannelProvider = 'telegram' | 'whatsapp';
+export type ChannelProvider = 'telegram' | 'whatsapp' | 'email';
+export interface EmailChannelSummary {
+  address: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: EmailSecurityMode;
+  imapUser: string;
+  imapFolder: string;
+  smtpSeparate: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: EmailSecurityMode;
+  smtpAuth: boolean;
+  smtpUser?: string;
+  fromName: string;
+  fromAddress: string;
+  replyTo?: string;
+  maxOutboundMb: number;
+  ownerEmails: string[];
+  senderMode: EmailSenderMode;
+  allowlist: string[];
+  denylist: string[];
+  trustedAuthservId?: string;
+  allowUnauthenticatedLocal?: boolean;
+  uidplusSupported?: boolean;
+}
+export interface ChannelDiagnostics {
+  lastReceivedAt?: string | null;
+  rejected?: Record<string, number>;
+  uidplusUnsupported?: boolean;
+}
 export interface ChannelLinkStatus {
   pairingId?: string;
   state:
@@ -438,7 +469,8 @@ export interface ChannelSetupSummary {
   managed?: boolean;
   accountName?: string;
   accountHandle?: string;
-  mode?: 'polling' | 'webhook' | 'linked';
+  mode?: 'polling' | 'webhook' | 'linked' | 'imap_smtp';
+  email?: EmailChannelSummary;
   connectionState?: ChannelLinkStatus['state'];
   webhookStatus?: 'registered' | 'manual_setup' | 'registration_pending';
   webhookUrl?: string;
