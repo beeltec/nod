@@ -87,6 +87,8 @@ import { createChatSdkTransport } from '../providers/chat-sdk/index.ts';
 import { createWhatsAppLinkedTransport } from '../providers/chat-sdk/whatsapp.ts';
 import { combineMessagingTransports } from '../providers/chat-sdk/combined.ts';
 import { createChatSdkSetupVerifier } from '../providers/chat-sdk/settings.ts';
+import { createEmailTransport } from '../providers/email/index.ts';
+import { createEmailSetupVerifier } from '../providers/email/settings.ts';
 import { createContainerBrowserComputer } from '../providers/container-browser/index.ts';
 import { createComposioProvider } from '../providers/composio/integrations.ts';
 import { createComposioProxy } from '../providers/composio/proxy.ts';
@@ -621,34 +623,74 @@ export function createDefaultAdapters(
     decisions,
     trustModel,
     trustDecisions,
-    messagingSetup: {
-      verifier: createChatSdkSetupVerifier(),
-      managed: managedChannelEnvironment(env),
-      create: (environment) => {
-        const configured = { ...env, ...environment };
-        const mode =
-          environment.WHATSAPP_MODE ??
-          (environment.WHATSAPP_ENABLED === 'true' && environment.WHATSAPP_ACCESS_TOKEN
-            ? 'cloud'
-            : configured.WHATSAPP_MODE);
-        if (
-          configured.WHATSAPP_ENABLED !== 'true' ||
-          configured.WHATSAPP_POLICY_CONFIRMED !== 'true' ||
-          !['linked', 'bot', 'self-chat'].includes(mode ?? '')
-        )
-          return createChatSdkTransport(pool, configured);
-        return combineMessagingTransports(
-          createChatSdkTransport(pool, { ...configured, WHATSAPP_ENABLED: 'false' }),
-          createWhatsAppLinkedTransport({
-            allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
-            allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
-            store: createChannelSessionStore({ pool, ownerId, keyStore }),
-            onDrop: (drop) =>
-              logFailure('channel_message_dropped', null, { provider: 'whatsapp', ...drop }),
-          }),
-        );
-      },
-    },
+    messagingSetup: (() => {
+      const chatSdkVerifier = createChatSdkSetupVerifier();
+      const emailVerifier = createEmailSetupVerifier();
+      const verifier: ChannelSetupVerifier = {
+        verify: (channelProvider, input) =>
+          channelProvider === 'email'
+            ? emailVerifier.verify(channelProvider, input)
+            : chatSdkVerifier.verify(channelProvider, input),
+        register: (channelProvider, channelConfiguration) =>
+          channelProvider === 'email'
+            ? Promise.resolve()
+            : (chatSdkVerifier.register?.(channelProvider, channelConfiguration) ??
+              Promise.resolve()),
+        unregister: (channelProvider, channelEnvironment) =>
+          channelProvider === 'email'
+            ? Promise.resolve()
+            : (chatSdkVerifier.unregister?.(channelProvider, channelEnvironment) ??
+              Promise.resolve()),
+      };
+      return {
+        verifier,
+        managed: managedChannelEnvironment(env),
+        create: (environment) => {
+          const configured = { ...env, ...environment };
+          const mode =
+            environment.WHATSAPP_MODE ??
+            (environment.WHATSAPP_ENABLED === 'true' && environment.WHATSAPP_ACCESS_TOKEN
+              ? 'cloud'
+              : configured.WHATSAPP_MODE);
+          const linkedWhatsApp =
+            configured.WHATSAPP_ENABLED === 'true' &&
+            configured.WHATSAPP_POLICY_CONFIRMED === 'true' &&
+            ['linked', 'bot', 'self-chat'].includes(mode ?? '');
+          const transports: MessagingTransport[] = [
+            createChatSdkTransport(
+              pool,
+              linkedWhatsApp ? { ...configured, WHATSAPP_ENABLED: 'false' } : configured,
+            ),
+            ...(linkedWhatsApp
+              ? [
+                  createWhatsAppLinkedTransport({
+                    allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
+                    allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
+                    store: createChannelSessionStore({
+                      pool,
+                      ownerId,
+                      keyStore,
+                      provider: 'whatsapp',
+                    }),
+                    onDrop: (drop) =>
+                      logFailure('channel_message_dropped', null, {
+                        provider: 'whatsapp',
+                        ...drop,
+                      }),
+                  }),
+                ]
+              : []),
+            createEmailTransport({
+              environment: configured,
+              store: createChannelSessionStore({ pool, ownerId, keyStore, provider: 'email' }),
+              onDrop: (drop) =>
+                logFailure('channel_message_dropped', null, { provider: 'email', ...drop }),
+            }),
+          ];
+          return combineMessagingTransports(...transports);
+        },
+      };
+    })(),
     linkPreviews: createPublicLinkPreviewProvider(),
     flights: createGoogleFlights(),
     onboardingEmail: createN8nOnboardingEmail({

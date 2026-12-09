@@ -1,0 +1,549 @@
+import { createHash } from 'node:crypto';
+import { getDomain } from 'tldts';
+import { normalizeEmailAddress, type EmailDropReason } from '../../shared/email-policy.ts';
+
+export interface RawHeader {
+  key: string;
+  value: string;
+  rawLine: string;
+}
+
+export type EmailLoopReason = Extract<
+  EmailDropReason,
+  'own_echo' | 'bounce' | 'auto_submitted' | 'bulk_or_list'
+>;
+
+export interface ExternalRateLimiter {
+  canAccept(sender: string, now?: number): boolean;
+  consume(sender: string, now?: number): boolean;
+}
+
+const hidden = '[redacted]';
+const authPlainEcho = /(\bAUTH\s+PLAIN\s+)[A-Za-z0-9+/=]+/gi;
+const precedenceLoop = /^(?:bulk|junk|list|auto_reply|auto-reply)$/i;
+const reportContentType = /^(?:multipart\/report|message\/delivery-status)(?:\s*;|$)/i;
+const deliveryStatusReport = /report-type\s*=\s*"?delivery-status"?/i;
+const daemonSender = /(?:^|[\s<"])(?:mailer-daemon|postmaster)(?:@|[\s>"]|$)/i;
+const domainSyntax = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
+}
+
+export function stripEmailSecrets(text: string, secrets: string[]): string {
+  if (!text) return '';
+  const variants = new Set<string>();
+  for (const raw of secrets) {
+    if (typeof raw !== 'string' || !raw) continue;
+    variants.add(raw);
+    const trimmed = raw.trim();
+    if (trimmed) variants.add(trimmed);
+    for (const candidate of trimmed && trimmed !== raw ? [raw, trimmed] : [raw]) {
+      const encoded = encodeURIComponent(candidate);
+      if (encoded.length >= 2) variants.add(encoded);
+      const b64 = Buffer.from(candidate, 'utf8').toString('base64');
+      if (b64.length >= 4) {
+        variants.add(b64);
+        const unpadded = b64.replace(/=+$/, '');
+        if (unpadded.length >= 4) variants.add(unpadded);
+      }
+    }
+  }
+  let sanitized = text.replace(authPlainEcho, `$1${hidden}`);
+  const sorted = [...variants].sort((a, b) => b.length - a.length);
+  if (sorted.length) {
+    const pattern = new RegExp(sorted.map(escapeRegex).join('|'), 'g');
+    sanitized = sanitized.replace(pattern, hidden);
+  }
+  return sanitized;
+}
+
+export function formatEmailError(
+  leg: 'IMAP' | 'SMTP',
+  host: string,
+  port: number,
+  error: unknown,
+  secrets: string[],
+): string {
+  const parts: string[] = [];
+  if (error && typeof error === 'object') {
+    const record = error as {
+      message?: unknown;
+      code?: unknown;
+      responseCode?: unknown;
+      serverResponseCode?: unknown;
+      responseStatus?: unknown;
+      responseText?: unknown;
+      response?: unknown;
+      command?: unknown;
+      authenticationFailed?: unknown;
+      mailboxMissing?: unknown;
+    };
+    if (typeof record.responseCode === 'number') parts.push(`status ${record.responseCode}`);
+    else if (typeof record.serverResponseCode === 'string' && record.serverResponseCode.trim())
+      parts.push(record.serverResponseCode.trim());
+    else if (typeof record.responseStatus === 'string' && record.responseStatus.trim())
+      parts.push(record.responseStatus.trim());
+    if (typeof record.code === 'string' && record.code.trim()) parts.push(record.code.trim());
+    if (typeof record.command === 'string' && record.command.trim())
+      parts.push(`command ${record.command.trim()}`);
+    const responseDetail =
+      typeof record.responseText === 'string' && record.responseText.trim()
+        ? record.responseText.trim()
+        : typeof record.response === 'string' && record.response.trim()
+          ? record.response.trim()
+          : undefined;
+    const message =
+      typeof record.message === 'string' && record.message.trim()
+        ? record.message.trim()
+        : undefined;
+    if (responseDetail && (!message || !message.includes(responseDetail))) {
+      parts.push(responseDetail);
+    }
+    if (message) parts.push(message);
+    if (!parts.length) {
+      if (record.authenticationFailed) parts.push('authentication failed');
+      else if (record.mailboxMissing) parts.push('mailbox not found');
+    }
+  } else if (typeof error === 'string' && error.trim()) {
+    parts.push(error.trim());
+  }
+  const detail = parts.length ? parts.join(' - ') : 'connection failed';
+  const cleaned = stripEmailSecrets(detail, secrets)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, 400);
+  return `${leg} (${host}:${port}): ${cleaned}`;
+}
+
+export function normalizeRfcMessageId(rfcMessageId: string): string | null {
+  if (typeof rfcMessageId !== 'string') return null;
+  const trimmed = rfcMessageId.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  const stripped = trimmed.replace(/^<+/, '').replace(/>+$/, '').trim().toLowerCase();
+  if (!stripped || /\s/.test(stripped)) return null;
+  return stripped;
+}
+
+export function parseRfcMessageIds(headerValue: string): string[] {
+  if (typeof headerValue !== 'string' || !headerValue.trim()) return [];
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const angleMatches = [...headerValue.matchAll(/<([^<>\s]+)>/g)];
+  if (angleMatches.length) {
+    for (const match of angleMatches) {
+      const normalized = normalizeRfcMessageId(match[1]!);
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        results.push(normalized);
+      }
+    }
+    return results;
+  }
+  for (const token of headerValue.trim().split(/\s+/)) {
+    const normalized = normalizeRfcMessageId(token);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      results.push(normalized);
+    }
+  }
+  return results;
+}
+
+export function intakeKeyOfRfcMessageId(rfcMessageId: string): string {
+  const normalized =
+    normalizeRfcMessageId(rfcMessageId) ??
+    rfcMessageId.trim().replace(/^<+/, '').replace(/>+$/, '').trim().toLowerCase();
+  const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 48);
+  return `em_${digest}`;
+}
+
+export function syntheticIntakeKey(parts: {
+  from: string;
+  date: string;
+  subject: string;
+  rawHead: Buffer;
+  rawSize: number;
+}): string {
+  const digest = createHash('sha256')
+    .update(parts.from.trim().toLowerCase())
+    .update('\0')
+    .update(parts.date.trim())
+    .update('\0')
+    .update(parts.subject.trim())
+    .update('\0')
+    .update(String(parts.rawSize))
+    .update('\0')
+    .update(parts.rawHead.subarray(0, 4096))
+    .digest('hex')
+    .slice(0, 48);
+  return `em_no_${digest}`;
+}
+
+export function extractRawHeaderLines(raw: Buffer | string): RawHeader[] {
+  const source = Buffer.isBuffer(raw) ? raw.toString('latin1') : raw;
+  const crlfSplit = source.indexOf('\r\n\r\n');
+  const lfSplit = source.indexOf('\n\n');
+  let headerBlock = source;
+  if (crlfSplit >= 0 && (lfSplit < 0 || crlfSplit < lfSplit)) {
+    headerBlock = source.slice(0, crlfSplit);
+  } else if (lfSplit >= 0) {
+    headerBlock = source.slice(0, lfSplit);
+  }
+  if (!headerBlock) return [];
+  const rawLines = headerBlock.split(/\r?\n/);
+  const unfolded: string[] = [];
+  for (const line of rawLines) {
+    if (!line) continue;
+    if ((line.startsWith(' ') || line.startsWith('\t')) && unfolded.length > 0) {
+      unfolded[unfolded.length - 1] += ` ${line.trim()}`;
+    } else {
+      unfolded.push(line);
+    }
+  }
+  const headers: RawHeader[] = [];
+  for (const rawLine of unfolded) {
+    const colon = rawLine.indexOf(':');
+    if (colon <= 0) continue;
+    const key = rawLine.slice(0, colon).trim().toLowerCase();
+    if (!key) continue;
+    const value = rawLine.slice(colon + 1).trim();
+    headers.push({ key, value, rawLine });
+  }
+  return headers;
+}
+
+function stripRfcComments(input: string): string {
+  let out = '';
+  let inQuotes = false;
+  let escaped = false;
+  let commentDepth = 0;
+  for (const ch of input) {
+    if (commentDepth > 0) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '(') {
+        commentDepth++;
+        continue;
+      }
+      if (ch === ')') {
+        commentDepth--;
+        if (commentDepth === 0) out += ' ';
+        continue;
+      }
+      continue;
+    }
+    if (inQuotes) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '(') {
+      commentDepth = 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      out += ch;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+export function detectEmailLoop(input: {
+  headers: RawHeader[];
+  sentIds: ReadonlySet<string>;
+}): EmailLoopReason | null {
+  const { headers, sentIds } = input;
+  for (const header of headers) {
+    if (header.key === 'message-id') {
+      for (const id of parseRfcMessageIds(header.value)) {
+        if (sentIds.has(id)) return 'own_echo';
+      }
+    }
+    if (header.key === 'x-loop') {
+      const tokens = header.value
+        .toLowerCase()
+        .split(/[\s,;]+/)
+        .filter(Boolean);
+      if (tokens.includes('nod')) return 'own_echo';
+    }
+    if (header.key === 'x-nod-channel') {
+      const value = header.value.trim().toLowerCase();
+      if (value === 'email' || value === 'nod') return 'own_echo';
+    }
+  }
+  const fromValues = headers
+    .filter((header) => header.key === 'from')
+    .map((header) => header.value);
+  const contentTypeValues = headers
+    .filter((header) => header.key === 'content-type')
+    .map((header) => header.value);
+  for (const header of headers) {
+    if (header.key === 'return-path' && header.value.trim() === '<>') return 'bounce';
+  }
+  const hasReportType = contentTypeValues.some((value) => reportContentType.test(value.trim()));
+  if (hasReportType) {
+    const isDirectDsn = contentTypeValues.some(
+      (value) =>
+        /^message\/delivery-status(?:\s*;|$)/i.test(value.trim()) ||
+        deliveryStatusReport.test(value),
+    );
+    if (isDirectDsn || fromValues.some((value) => daemonSender.test(value))) return 'bounce';
+  }
+  for (const header of headers) {
+    if (header.key === 'auto-submitted') {
+      const primary = stripRfcComments(header.value).split(';')[0]?.trim().toLowerCase() ?? '';
+      if (primary && primary !== 'no') return 'auto_submitted';
+    }
+  }
+  for (const header of headers) {
+    if (header.key === 'precedence') {
+      const value = stripRfcComments(header.value).trim();
+      if (precedenceLoop.test(value)) return 'bulk_or_list';
+    }
+    if (header.key === 'x-autoreply') {
+      const value = header.value.trim().toLowerCase();
+      if (value === 'yes' || value === 'true') return 'bulk_or_list';
+    }
+    if (header.key === 'x-auto-response-suppress') {
+      const tokens = header.value
+        .toLowerCase()
+        .split(/[\s,;]+/)
+        .filter(Boolean);
+      if (tokens.includes('all')) return 'bulk_or_list';
+    }
+  }
+  return null;
+}
+
+function splitUnquoted(input: string, delimiter: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let escaped = false;
+  for (const ch of input) {
+    if (inQuotes) {
+      current += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      current += ch;
+      continue;
+    }
+    if (ch === delimiter) {
+      segments.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  segments.push(current);
+  return segments;
+}
+
+interface ParsedAuthMethod {
+  method: string;
+  result: string;
+  props: Map<string, string>;
+}
+
+interface ParsedAuthResultsHeader {
+  authservId: string;
+  results: ParsedAuthMethod[];
+}
+
+function unquoteValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1');
+  }
+  return trimmed;
+}
+
+function parseProps(input: string): Map<string, string> {
+  const props = new Map<string, string>();
+  const propPattern = /([a-z0-9_-]+(?:\.[a-z0-9_-]+)?)\s*=\s*("(?:\\.|[^"\\])*"|[^\s;]+)/gi;
+  for (const match of input.matchAll(propPattern)) {
+    const key = match[1]!.toLowerCase();
+    const value = unquoteValue(match[2]!);
+    if (!props.has(key)) props.set(key, value);
+  }
+  return props;
+}
+
+function parseAuthenticationResultsHeader(rawValue: string): ParsedAuthResultsHeader | null {
+  const cleaned = stripRfcComments(rawValue).trim();
+  if (!cleaned) return null;
+  const segments = splitUnquoted(cleaned, ';');
+  const firstSegment = segments[0]?.trim() ?? '';
+  const authservToken = firstSegment.split(/\s+/)[0]?.toLowerCase() ?? '';
+  if (!authservToken) return null;
+  const results: ParsedAuthMethod[] = [];
+  for (const segment of segments.slice(1)) {
+    const trimmed = segment.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'none') continue;
+    const methodMatch = /^([a-z0-9_-]+)(?:\s*\/\s*[0-9]+)?\s*=\s*([a-z0-9_-]+)(.*)$/i.exec(trimmed);
+    if (!methodMatch) continue;
+    const method = methodMatch[1]!.toLowerCase();
+    const result = methodMatch[2]!.toLowerCase();
+    const rest = methodMatch[3] ?? '';
+    results.push({ method, result, props: parseProps(rest) });
+  }
+  return { authservId: authservToken, results };
+}
+
+function extractDomainFromProperty(raw: string | undefined): string | null {
+  if (!raw) return null;
+  let value = raw.trim().replace(/^<+/, '').replace(/>+$/, '').trim().toLowerCase();
+  if (!value) return null;
+  const at = value.lastIndexOf('@');
+  if (at >= 0) value = value.slice(at + 1);
+  value = value.replace(/\.$/, '');
+  if (!value || !domainSyntax.test(value) || value.includes('..') || !value.includes('.'))
+    return null;
+  return value;
+}
+
+function domainsAligned(candidateDomain: string, fromDomain: string): boolean {
+  if (candidateDomain === fromDomain) return true;
+  const candidateOrg = getDomain(candidateDomain);
+  const fromOrg = getDomain(fromDomain);
+  return Boolean(candidateOrg && fromOrg && candidateOrg === fromOrg);
+}
+
+export function verifySenderAuthentication(input: {
+  headers: RawHeader[];
+  fromAddress: string;
+  trustedAuthservId?: string;
+  allowUnauthenticatedLocal: boolean;
+}): { ok: true } | { ok: false; reason: 'auth_failed' | 'auth_missing' } {
+  const normalizedFrom = normalizeEmailAddress(input.fromAddress);
+  if (!normalizedFrom) return { ok: false, reason: 'auth_failed' };
+  const fromDomain = normalizedFrom.slice(normalizedFrom.indexOf('@') + 1);
+  const expectedAuthserv = input.trustedAuthservId?.trim().toLowerCase() || undefined;
+  const beforeFirstReceived: ParsedAuthResultsHeader[] = [];
+  const beforeSecondReceived: ParsedAuthResultsHeader[] = [];
+  let receivedCount = 0;
+  for (const header of input.headers) {
+    if (header.key === 'received') {
+      receivedCount++;
+      if (receivedCount >= 2) break;
+      continue;
+    }
+    if (header.key !== 'authentication-results') continue;
+    const parsed = parseAuthenticationResultsHeader(header.value);
+    if (!parsed) continue;
+    if (expectedAuthserv && parsed.authservId !== expectedAuthserv) continue;
+    if (receivedCount === 0) beforeFirstReceived.push(parsed);
+    else beforeSecondReceived.push(parsed);
+  }
+  const activeHeaders = beforeFirstReceived.length > 0 ? beforeFirstReceived : beforeSecondReceived;
+  if (!activeHeaders.length) {
+    return input.allowUnauthenticatedLocal ? { ok: true } : { ok: false, reason: 'auth_missing' };
+  }
+  const allResults = activeHeaders.flatMap((header) => header.results);
+  const hasDmarcFail = allResults.some(
+    (entry) => entry.method === 'dmarc' && entry.result === 'fail',
+  );
+  if (hasDmarcFail) return { ok: false, reason: 'auth_failed' };
+  const hasDkimFail = allResults.some(
+    (entry) => entry.method === 'dkim' && entry.result === 'fail',
+  );
+  for (const entry of allResults) {
+    if (entry.method === 'dmarc' && entry.result === 'pass') {
+      const headerFrom = entry.props.get('header.from');
+      if (!headerFrom) return { ok: true };
+      const domain = extractDomainFromProperty(headerFrom);
+      if (domain && domainsAligned(domain, fromDomain)) return { ok: true };
+    }
+  }
+  for (const entry of allResults) {
+    if (entry.method === 'dkim' && entry.result === 'pass') {
+      const domain =
+        extractDomainFromProperty(entry.props.get('header.d')) ??
+        extractDomainFromProperty(entry.props.get('header.i'));
+      if (domain && domainsAligned(domain, fromDomain)) return { ok: true };
+    }
+  }
+  if (!hasDkimFail) {
+    for (const entry of allResults) {
+      if (entry.method === 'spf' && entry.result === 'pass') {
+        const domain = extractDomainFromProperty(entry.props.get('smtp.mailfrom'));
+        if (domain && domainsAligned(domain, fromDomain)) return { ok: true };
+      }
+    }
+  }
+  for (const entry of allResults) {
+    if (entry.method === 'auth' && entry.result === 'pass') {
+      const authUser = normalizeEmailAddress(entry.props.get('smtp.auth') ?? '');
+      if (authUser && authUser === normalizedFrom) return { ok: true };
+    }
+  }
+  return { ok: false, reason: 'auth_failed' };
+}
+
+export function createExternalRateLimiter(
+  options: { maxPerSender?: number; maxGlobal?: number; windowMs?: number } = {},
+): ExternalRateLimiter {
+  const maxPerSender = options.maxPerSender ?? 5;
+  const maxGlobal = options.maxGlobal ?? 20;
+  const windowMs = options.windowMs ?? 10 * 60 * 1000;
+  let globalTimes: number[] = [];
+  const perSender = new Map<string, number[]>();
+
+  function prune(now: number) {
+    const cutoff = now - windowMs;
+    if (globalTimes.length) globalTimes = globalTimes.filter((at) => at > cutoff);
+    for (const [key, times] of perSender) {
+      const next = times.filter((at) => at > cutoff);
+      if (next.length) perSender.set(key, next);
+      else perSender.delete(key);
+    }
+  }
+
+  function senderKey(sender: string) {
+    return normalizeEmailAddress(sender) ?? sender.trim().toLowerCase();
+  }
+
+  return {
+    canAccept(sender: string, now = Date.now()): boolean {
+      prune(now);
+      if (globalTimes.length >= maxGlobal) return false;
+      const times = perSender.get(senderKey(sender));
+      return !times || times.length < maxPerSender;
+    },
+    consume(sender: string, now = Date.now()): boolean {
+      prune(now);
+      if (globalTimes.length >= maxGlobal) return false;
+      const key = senderKey(sender);
+      const times = perSender.get(key) ?? [];
+      if (times.length >= maxPerSender) return false;
+      times.push(now);
+      perSender.set(key, times);
+      globalTimes.push(now);
+      return true;
+    },
+  };
+}
