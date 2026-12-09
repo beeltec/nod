@@ -508,7 +508,7 @@ input[type='range']:disabled {
   margin-top: auto;
 }
 .messages > .thinking:not([hidden]):last-child {
-  margin-bottom: -16px;
+  margin-bottom: -24px;
 }
 .message {
   display: flex;
