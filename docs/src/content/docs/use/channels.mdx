@@ -102,7 +102,7 @@ Connect a dedicated email mailbox for Nod over IMAP and SMTP. Use a mailbox set 
 
 <Steps>
 
-1. Under **Inbound mailbox (IMAP)**, enter the dedicated **Mailbox address**, **IMAP host**, **Port**, **Security** (`TLS`, `STARTTLS`, or `None`), **Username**, and **Password**. Open **Advanced options** to change the **Mailbox folder** (default `INBOX`) or **Max outbound attachment size (MB)** (1 to 100 MB, default 20 MB).
+1. Under **Inbound mailbox (IMAP)**, enter the dedicated **Mailbox address**, **IMAP host**, **Port**, **Security** (`TLS`, `STARTTLS`, or `None`), **Username**, and **Password**. Open **Advanced options** to change the **Mailbox folder** (default `INBOX`) or **Max outbound email size (MB)** (1 to 100 MB, default 20 MB).
 2. Under **Outbound sending (SMTP)**, choose **Send through the same mail server** or **Use a separate SMTP relay**.
 3. Under **Who can email Nod**, enter **Your email address**. Open **Add more senders or change sender policy** to add more owner addresses or configure **Other senders**.
 4. Select **Verify & connect**. Nod tests both the IMAP and SMTP connections before saving your settings encrypted.
@@ -126,6 +126,8 @@ Choose how Nod sends replies under **Outbound sending (SMTP)**:
 
 Nod never runs IMAP `APPEND` to a `Sent` folder. Some mail providers, such as Gmail, iCloud, Fastmail, and Outlook/Exchange, automatically save server-side copies of SMTP submissions into `Sent`. If you want strict zero-`Sent` accumulation, use a dedicated transactional SMTP relay or a mail server such as Postfix or Mailcow that does not auto-copy submitted mail.
 
+![Mail servers configuration with an IMAP mailbox, a separate authenticated SMTP relay, and automatic Reply-To routing.](../../../assets/screens/email-setup-relay-light.png)
+
 ### Owner addresses and other senders
 
 Nod separates authenticated owner chat from external mail:
@@ -141,6 +143,8 @@ Under **Other senders**, choose between two modes:
 Both lists accept exact email addresses and `@domain.com` rules (wildcards are not supported). Nod persists your allowlist and denylist separately, so switching modes never leaks entries between lists. Use **Test an address** to check how Nod classifies any address before saving.
 
 To change owner addresses or sender rules later without re-entering mail passwords, open **Manage Email** and select **Edit senders**. Changes apply right away. Open **Mail servers** to edit IMAP or SMTP settings; saved passwords are kept unless you change the host or username.
+
+![Edit senders dialog with owner addresses, allowlist and denylist modes, exact address and domain chips, and a live address check.](../../../assets/screens/email-sender-policy-light.png)
 
 ### Sender authentication and loop protection
 
@@ -166,6 +170,10 @@ Outbound replies use `multipart/alternative` with both plain text and clean ligh
 ### Live status and recent rejections
 
 The Email card on **Channels** and the **Manage Email** panel show when the last email arrived and a privacy-safe summary of recent rejections by fixed reason (such as sender auth failed, not on allowlist, or rate limited). Neither displays email addresses, subjects, or message content. Select **Disconnect** in **Manage Email** to stop checking the mailbox and remove the saved credentials.
+
+![Channels page with Email connected alongside Telegram and WhatsApp, showing live arrival time and privacy-safe rejection counts.](../../../assets/screens/email-channels-light.png)
+
+![Manage Email dialog showing connected IMAP and separate SMTP relay details, sender policy summary, and recent activity.](../../../assets/screens/email-manage-light.png)
 
 </TabItem>
 </Tabs>
