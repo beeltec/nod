@@ -1034,6 +1034,9 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
     const scanLock = await activeClient.getMailboxLock(config.imapFolder);
     try {
       if (!isCurrent()) return;
+      await activeClient.noop();
+      if (!isCurrent()) return;
+      needsScan = false;
       const mailbox = activeClient.mailbox;
       if (!mailbox) return;
       uidValidityStr = String(mailbox.uidValidity);
