@@ -22,7 +22,6 @@ import { choiceAnswerText, splitQuestion } from '../../shared/answer-choices';
 import type { Activity, Message, Schedule } from '../../shared/contracts';
 import { usePageData } from '../hooks/use-page-data';
 import { schedulesPath } from '../lib/schedule-reconciliation';
-import { ScheduleEditor, useDirectChange } from './plan-controls';
 import { describeModelFailure, modelFailureAlternative } from '../../shared/model-quota';
 import { ModelFailureCard, type ModelRecovery } from './model-failure';
 import { LiveLine } from './live-line';
@@ -235,18 +234,14 @@ function mentionsSchedules(text: string, origin: string) {
   return /\]\(\s*\/tasks\s*\)/.test(text) || text.includes(`${origin}/tasks)`);
 }
 
-function ScheduleEdit({ schedule }: { schedule: Schedule }) {
-  const change = useDirectChange(schedule.id);
-  return <ScheduleEditor schedule={schedule} change={change} />;
-}
-
 function ScheduleActions({ scheduleId }: { scheduleId?: string }) {
   const schedules = usePageData<Schedule[]>(schedulesPath);
   const schedule = scheduleId ? schedules.data?.find((item) => item.id === scheduleId) : undefined;
   return (
-    <div className="setup-group">
+    <div className="message-schedule">
       <button
         type="button"
+        className="message-schedule-button"
         onClick={() =>
           window.dispatchEvent(
             new CustomEvent('nod:open-schedule', { detail: { scheduleId: schedule?.id } }),
@@ -256,7 +251,6 @@ function ScheduleActions({ scheduleId }: { scheduleId?: string }) {
         <CalendarClock size={16} aria-hidden="true" />
         {schedule ? 'See schedule' : 'See schedules'}
       </button>
-      {schedule && <ScheduleEdit schedule={schedule} />}
     </div>
   );
 }
