@@ -88,38 +88,6 @@ export function normalizeEmailAddress(value: string): string | null {
   return isValidEmailDomain(domain) ? `${local}@${domain}` : null;
 }
 
-export function parseSingleEmailAddress(
-  headerValue: string,
-):
-  | { ok: true; address: string; displayName?: string }
-  | { ok: false; reason: 'invalid_from' | 'multi_from' } {
-  if (typeof headerValue !== 'string' || controlChars.test(headerValue))
-    return { ok: false, reason: 'invalid_from' };
-  const comments: string[] = [];
-  const rest = headerValue
-    .replace(/"(?:[^"\\]|\\.)*"/g, ' ')
-    .replace(/\(([^()]*)\)/g, (_, comment: string) => {
-      comments.push(comment);
-      return ' ';
-    })
-    .trim();
-  const addresses = rest.match(/[^\s<>,;:"]+@[^\s<>,;:"]+/g) ?? [];
-  if (addresses.length + comments.filter((comment) => comment.includes('@')).length > 1)
-    return { ok: false, reason: 'multi_from' };
-  if (/[,;:()"\\]/.test(rest)) return { ok: false, reason: 'invalid_from' };
-  const angle = angleAddress.exec(rest);
-  const address = normalizeEmailAddress(angle?.[1] ?? rest);
-  if (!address) return { ok: false, reason: 'invalid_from' };
-  const displayName = angle
-    ? headerValue
-        .slice(0, headerValue.lastIndexOf('<'))
-        .replace(/[()"\\]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-    : '';
-  return displayName ? { ok: true, address, displayName } : { ok: true, address };
-}
-
 export function normalizeSenderRule(
   value: string,
 ): { ok: true; rule: string; kind: 'address' | 'domain' } | { ok: false; error: string } {

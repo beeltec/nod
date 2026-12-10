@@ -1,4 +1,4 @@
-import type { Root, RootContent, Table } from 'mdast';
+import type { Root, RootContent } from 'mdast';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
@@ -22,110 +22,6 @@ function safeHref(url: string): string | null {
   const trimmed = url.trim();
   if (!trimmed || controlChars.test(trimmed) || !safeScheme.test(trimmed)) return null;
   return trimmed;
-}
-
-function plainChildren(nodes: ContentNode[]): string {
-  return nodes.map(renderPlainInline).join('');
-}
-
-function renderPlainInline(node: ContentNode): string {
-  switch (node.type) {
-    case 'text':
-      return node.value;
-    case 'html':
-      return node.value;
-    case 'inlineCode':
-      return `\`${node.value}\``;
-    case 'break':
-      return '\n';
-    case 'strong':
-    case 'emphasis':
-    case 'delete':
-      return plainChildren(node.children);
-    case 'link': {
-      const label = plainChildren(node.children).trim();
-      const href = safeHref(node.url);
-      if (!href) return label;
-      const cleanHref = href.replace(/^mailto:/i, '');
-      if (!label) return href;
-      if (label === href || label === cleanHref) return label;
-      return `${label} (${href})`;
-    }
-    case 'image': {
-      const alt = (node.alt ?? '').trim() || 'Image';
-      const href = safeHref(node.url);
-      return href ? `${alt} (${href})` : alt;
-    }
-    case 'footnoteReference':
-      return `[${node.label ?? node.identifier}]`;
-    default:
-      return 'children' in node ? plainChildren(node.children as ContentNode[]) : '';
-  }
-}
-
-function renderPlainTable(table: Table): string {
-  const rows = table.children.map((row) =>
-    row.children.map((cell) => plainChildren(cell.children).replace(/\s+/g, ' ').trim()),
-  );
-  if (!rows.length) return '';
-  const colCount = Math.max(...rows.map((row) => row.length));
-  if (colCount === 0) return '';
-  const widths = Array.from({ length: colCount }, (_, col) =>
-    Math.max(3, ...rows.map((row) => (row[col] ?? '').length)),
-  );
-  const formatRow = (row: string[]) =>
-    widths
-      .map((width, col) => (row[col] ?? '').padEnd(width))
-      .join(' | ')
-      .trimEnd();
-  const [head, ...body] = rows;
-  if (!head) return '';
-  const separator = widths.map((width) => '-'.repeat(width)).join('-+-');
-  return [formatRow(head), ...(body.length ? [separator, ...body.map(formatRow)] : [])].join('\n');
-}
-
-function renderPlainBlocks(nodes: ContentNode[], separator = '\n\n'): string {
-  return nodes.map(renderPlainBlock).filter(Boolean).join(separator);
-}
-
-function renderPlainBlock(node: ContentNode): string {
-  switch (node.type) {
-    case 'paragraph':
-      return plainChildren(node.children).trim();
-    case 'heading':
-      return plainChildren(node.children).trim();
-    case 'thematicBreak':
-      return '---';
-    case 'code':
-      return `\`\`\`${node.lang && /^[\w#+.-]+$/.test(node.lang) ? node.lang : ''}\n${node.value}\n\`\`\``;
-    case 'blockquote':
-      return renderPlainBlocks(node.children)
-        .split('\n')
-        .map((line) => (line ? `> ${line}` : '>'))
-        .join('\n');
-    case 'list':
-      return node.children
-        .map((item, index) => {
-          const box = item.checked === true ? '[x] ' : item.checked === false ? '[ ] ' : '';
-          const marker = node.ordered ? `${(node.start ?? 1) + index}. ` : '- ';
-          const content = renderPlainBlocks(item.children, item.spread ? '\n\n' : '\n')
-            .split('\n')
-            .map((line, lineIndex) => (lineIndex > 0 && line ? `  ${line}` : line))
-            .join('\n');
-          return `${marker}${box}${content}`;
-        })
-        .join('\n');
-    case 'table':
-      return renderPlainTable(node);
-    case 'html':
-      return node.value.trim();
-    case 'definition':
-      return '';
-    case 'footnoteDefinition':
-      return `[${node.label ?? node.identifier}] ${renderPlainBlocks(node.children, '\n')}`;
-    default:
-      return renderPlainInline(node).trim();
-  }
 }
 
 function renderHtmlChildren(nodes: ContentNode[]): string {
@@ -275,12 +171,6 @@ function wrapHtmlDocument(bodyHtml: string): string {
 }
 
 export function renderEmailBodies(markdown: string): { text: string; html: string } {
-  const source = typeof markdown === 'string' ? markdown : '';
-  const tree: Root = markdownParser.parse(source);
-  const text = renderPlainBlocks(tree.children).trim();
-  const bodyHtml = renderHtmlBlocks(tree.children);
-  return {
-    text,
-    html: wrapHtmlDocument(bodyHtml),
-  };
+  const tree: Root = markdownParser.parse(markdown);
+  return { text: markdown, html: wrapHtmlDocument(renderHtmlBlocks(tree.children)) };
 }

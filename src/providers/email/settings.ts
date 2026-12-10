@@ -69,14 +69,6 @@ export function smtpSecurityOptions(mode: EmailSecurityMode): {
   return { secure: false, ignoreTLS: true };
 }
 
-export function hasUidPlus(client: Pick<ImapFlow, 'capabilities' | 'enabled'>): boolean {
-  return (
-    client.capabilities.has('UIDPLUS') ||
-    client.enabled.has('IMAP4REV2') ||
-    (client.capabilities.has('IMAP4rev2') && !client.capabilities.has('IMAP4rev1'))
-  );
-}
-
 function setupEnvironment(input: z.infer<typeof setupInputSchema>): Record<string, string> {
   const relay = input.smtpSeparate === true;
   const values = {

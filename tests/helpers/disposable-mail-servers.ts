@@ -2,12 +2,20 @@ import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 import PostalMime, { type Address } from 'postal-mime';
-import {
-  extractRawHeaderLines,
-  normalizeRfcMessageId,
-  parseRfcMessageIds,
-  type RawHeader,
-} from '../../src/providers/email/security.ts';
+import { messageIds } from '../../src/providers/email/security.ts';
+
+function headerFields(raw: Buffer): Array<{ key: string; value: string }> {
+  const text = raw.toString('latin1');
+  const end = text.search(/\r?\n\r?\n/);
+  return (end < 0 ? text : text.slice(0, end))
+    .replace(/\r?\n[ \t]+/g, ' ')
+    .split(/\r?\n/)
+    .filter((line) => line.includes(':'))
+    .map((line) => ({
+      key: line.slice(0, line.indexOf(':')).trim().toLowerCase(),
+      value: line.slice(line.indexOf(':') + 1).trim(),
+    }));
+}
 
 export interface ImapStoredMessage {
   uid: number;
@@ -148,7 +156,7 @@ function parseAddressForEnvelope(raw: string | undefined): string {
 }
 
 function buildEnvelope(raw: Buffer): string {
-  const headers = extractRawHeaderLines(raw);
+  const headers = headerFields(raw);
   const first = (key: string) => headers.find((h) => h.key === key)?.value;
   const date = quoteImapString(first('date') ?? null);
   const subject = quoteImapString(first('subject') ?? null);
@@ -962,7 +970,6 @@ export interface CapturedSmtpMessage {
   rcptTo: string[];
   raw: string;
   rawBytes: number;
-  headers: RawHeader[];
   parsedFrom: string;
   parsedReplyTo: string | undefined;
   parsedTo: string[];
@@ -1072,7 +1079,6 @@ export async function createDisposableSmtpServer(
 
   async function finalizeData(session: SmtpSession, rawData: Buffer) {
     const unstuffed = unstuffDotLines(rawData);
-    const headers = extractRawHeaderLines(unstuffed);
     const parsed = await new PostalMime({ attachmentEncoding: 'arraybuffer' }).parse(unstuffed);
     const attachments: CapturedSmtpAttachment[] = parsed.attachments.map((att) => {
       const buf =
@@ -1089,19 +1095,14 @@ export async function createDisposableSmtpServer(
       };
     });
     const parsedReplyTo = parsed.replyTo?.[0]?.address?.toLowerCase();
-    const parsedMessageId = parsed.messageId
-      ? (normalizeRfcMessageId(parsed.messageId) ?? undefined)
-      : undefined;
-    const parsedInReplyTo = parsed.inReplyTo
-      ? (parseRfcMessageIds(parsed.inReplyTo)[0] ?? undefined)
-      : undefined;
-    const parsedReferences = parsed.references ? parseRfcMessageIds(parsed.references) : [];
+    const parsedMessageId = messageIds(parsed.messageId)[0];
+    const parsedInReplyTo = messageIds(parsed.inReplyTo)[0];
+    const parsedReferences = messageIds(parsed.references);
     messages.push({
       mailFrom: session.mailFrom ?? '',
       rcptTo: [...session.rcptTo],
       raw: unstuffed.toString('utf8'),
       rawBytes: unstuffed.length,
-      headers,
       parsedFrom: parsed.from?.address?.toLowerCase() ?? '',
       parsedReplyTo,
       parsedTo: flattenParsedAddresses(parsed.to),
