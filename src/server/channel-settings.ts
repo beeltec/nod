@@ -404,6 +404,7 @@ function openChannelSettings(key: Buffer, owner: string, row: ChannelSettingsRow
   const result = z
     .record(z.string(), z.string().max(8192))
     .parse(JSON.parse(openVaultValue(key, binding(owner, row.provider), row.ciphertext!)));
+  delete result.EMAIL_UIDPLUS_SUPPORTED;
   if (Object.keys(result).some((key) => !fields[row.provider].has(key)))
     throw new Error('Invalid channel configuration.');
   return result;
