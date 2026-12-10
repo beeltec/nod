@@ -183,6 +183,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
   let deferredDelay = 1000;
   let deferredAt = 0;
   let lastCommandError: unknown;
+  let deleteRefused = false;
 
   function recordDrop(reason: EmailDropReason) {
     diagnostics.rejected ??= {};
@@ -306,8 +307,13 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
     const removed = supports(active, 'UIDPLUS')
       ? await active.messageDelete(String(uid), { uid: true })
       : await active.messageFlagsAdd(String(uid), ['\\Deleted', '\\Seen'], { uid: true });
-    if (removed) return;
+    if (removed) {
+      if (deleteRefused) channel.error = undefined;
+      deleteRefused = false;
+      return;
+    }
     if (!active.usable) throw lastCommandError ?? new Error('The IMAP connection closed.');
+    deleteRefused = true;
     channel.error = imapError(
       lastCommandError ?? `The server refused to delete message UID ${uid} from the mailbox.`,
     );
@@ -423,18 +429,27 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       const due = cursor.deferred.map(([uid]) => uid);
       const found = await active.fetchAll(due.join(','), { uid: true, size: true }, { uid: true });
       cursor.deferred = cursor.deferred.filter(([uid]) => found.some((item) => item.uid === uid));
-      queue.push(...found.map((item) => ({ uid: item.uid, size: item.size ?? 0 })));
+      for (const item of found)
+        if (due.includes(item.uid) && !queue.some((entry) => entry.uid === item.uid))
+          queue.push({ uid: item.uid, size: item.size ?? 0 });
       deferredAt = Date.now() + deferredDelay;
       deferredDelay = Math.min(60_000, deferredDelay * 2);
     }
-    const fresh = active.fetch(`${cursor.lastUid + 1}:*`, { uid: true, size: true }, { uid: true });
-    let listed = 0;
-    for await (const item of fresh) {
-      if (item.uid <= cursor.lastUid || listed >= maxBatch) continue;
-      queue.push({ uid: item.uid, size: item.size ?? 0 });
-      listed++;
+    const fresh = new Map<number, number>();
+    for await (const item of active.fetch(
+      `${cursor.lastUid + 1}:*`,
+      { uid: true, size: true },
+      { uid: true },
+    )) {
+      if (item.uid <= cursor.lastUid || fresh.has(item.uid)) continue;
+      fresh.set(item.uid, item.size ?? 0);
+      if (fresh.size > maxBatch) {
+        fresh.delete(Math.max(...fresh.keys()));
+        dirty = true;
+      }
     }
-    if (listed >= maxBatch) dirty = true;
+    queue.sort((a, b) => a.uid - b.uid);
+    queue.push(...[...fresh].map(([uid, size]) => ({ uid, size })).sort((a, b) => a.uid - b.uid));
     for (const { uid, size } of queue) {
       const outcome = await handle(active, uid, size, accept);
       if (outcome === 'stop') {
@@ -508,7 +523,7 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
         else {
           channel.available = false;
           channel.error = imapError(error);
-          backoff();
+          if (Date.now() >= retryAt) backoff();
         }
         throw new MessagingConnectionError(channel.error ?? imapError(error));
       }
