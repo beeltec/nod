@@ -62,6 +62,7 @@
     "imapflow": "^2.12.2",
     "jose": "6.2.18",
     "libphonenumber-js": "1.13.17",
+    "mailauth": "8.1.0",
     "nodemailer": "^10.6.5",
     "opusscript": "0.1.1",
     "parse5": "8.1.1",
