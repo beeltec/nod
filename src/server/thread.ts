@@ -1589,9 +1589,6 @@ export function resumeAfterConnection(turnId: string, service: string) {
 
 export async function initializeThreads() {
   stopping = false;
-  await pool.query(
-    "ALTER TABLE turns ADD COLUMN IF NOT EXISTS attachments jsonb NOT NULL DEFAULT '[]'",
-  );
   boss.on('error', (error) => logFailure('thread_queue_failed', error));
   await boss.start();
   await boss.createQueue(queue);
@@ -2275,27 +2272,12 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
           .catch(() => [])
       : [];
   const timeZone: string | undefined = preference?.time_zone || undefined;
-  const turnAttachments = (
-    Array.isArray(turn.attachments) ? turn.attachments : []
-  ) as StoredAttachment[];
-  const mergeAttachments = (base: StoredAttachment[], extra: StoredAttachment[]) => {
-    const merged: StoredAttachment[] = [];
-    const seen = new Set<string>();
-    for (const item of [...base, ...extra]) {
-      const id = item?.id;
-      if (id) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-      }
-      merged.push(item);
-    }
-    return merged;
-  };
+  const turnAttachments: StoredAttachment[] = turn.attachments ?? [];
   return {
     sourceMessageId,
     ...source,
-    inputAttachments: mergeAttachments(source.inputAttachments, turnAttachments),
-    uploads: mergeAttachments(source.uploads, turnAttachments),
+    inputAttachments: [...source.inputAttachments, ...turnAttachments],
+    uploads: [...source.uploads, ...turnAttachments],
     history: history.rows,
     context: {
       ...(restarted?.rows[0]?.at ? { contextRestart: restarted.rows[0].at.toISOString() } : {}),
