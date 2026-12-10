@@ -3933,6 +3933,7 @@ test(
         withdrawn boolean NOT NULL DEFAULT false, context_exhausted boolean NOT NULL DEFAULT false,
         handoff_browser_id text, start_after timestamptz, outside_action_at timestamptz,
         lease_expires_at timestamptz, fence_token integer NOT NULL DEFAULT 0, retry_count integer NOT NULL DEFAULT 0,
+        attachments jsonb NOT NULL DEFAULT '[]',
         created_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz
       );
       CREATE UNIQUE INDEX turns_owner_source ON turns(owner_id,source_id) WHERE source_id IS NOT NULL;
