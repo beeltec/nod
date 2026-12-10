@@ -14,8 +14,147 @@ import { EmailSenderPolicyEditor } from './email-sender-policy';
 import { AlertCircle, ChevronRight, CircleCheck, CircleDashed, LoaderCircle } from './icons';
 import { Button, Field, Input, Notice, Select, Switch } from './ui';
 
-export interface EmailServerFormProps {
-  mode: 'setup' | 'edit';
+interface Server {
+  host: string;
+  port: string;
+  security: EmailSecurityMode;
+}
+
+function draftFrom(initial?: EmailChannelSummary) {
+  return {
+    address: initial?.address ?? '',
+    imap: {
+      host: initial?.imapHost ?? '',
+      port: String(initial?.imapPort ?? 993),
+      security: initial?.imapSecurity ?? 'tls',
+    } as Server,
+    imapUser: initial?.imapUser ?? '',
+    imapPassword: '',
+    imapFolder: initial?.imapFolder ?? 'INBOX',
+    maxOutboundMb: String(initial?.maxOutboundMb ?? 20),
+    smtpSeparate: initial?.smtpSeparate ?? false,
+    smtp: {
+      host: initial?.smtpSeparate ? initial.smtpHost : '',
+      port: String(initial?.smtpPort ?? 587),
+      security: initial?.smtpSecurity ?? 'starttls',
+    } as Server,
+    smtpAuth: initial?.smtpAuth ?? true,
+    smtpUser: initial?.smtpUser ?? '',
+    smtpPassword: '',
+    fromName: initial?.fromName ?? '',
+    fromAddress:
+      initial?.smtpSeparate && initial.fromAddress !== initial.address ? initial.fromAddress : '',
+    replyToCustom: Boolean(initial?.replyTo && initial.replyTo !== initial.address),
+    replyTo: initial?.replyTo ?? '',
+  };
+}
+
+function ServerFields({
+  protocol,
+  withHost,
+  value,
+  busy,
+  onChange,
+}: {
+  protocol: 'imap' | 'smtp';
+  withHost: boolean;
+  value: Server;
+  busy: boolean;
+  onChange(next: Server): void;
+}) {
+  return (
+    <div className={withHost ? 'email-server-row' : 'email-field-pair'}>
+      {withHost && (
+        <Field label={`${protocol.toUpperCase()} host`}>
+          <Input
+            required
+            spellCheck={false}
+            placeholder={`${protocol}.example.com`}
+            value={value.host}
+            onChange={(event) => onChange({ ...value, host: event.target.value })}
+          />
+        </Field>
+      )}
+      <Field label={withHost ? 'Port' : 'SMTP port'}>
+        <Input
+          inputMode="numeric"
+          pattern="[0-9]{1,5}"
+          required
+          value={value.port}
+          onChange={(event) => onChange({ ...value, port: event.target.value })}
+        />
+      </Field>
+      <Field label="Security">
+        <Select
+          className="input"
+          options={emailSecurityOptions}
+          value={value.security}
+          disabled={busy}
+          onValueChange={(security) =>
+            onChange({
+              ...value,
+              security,
+              port:
+                value.port === String(defaultEmailPort(protocol, value.security))
+                  ? String(defaultEmailPort(protocol, security))
+                  : value.port,
+            })
+          }
+        />
+      </Field>
+    </div>
+  );
+}
+
+const checkStates = {
+  checking: { Icon: LoaderCircle, text: 'Checking…' },
+  passed: { Icon: CircleCheck, text: 'Passed' },
+  failed: { Icon: AlertCircle, text: 'Failed' },
+  pending: { Icon: CircleDashed, text: 'Not checked' },
+};
+
+function CheckRow({
+  label,
+  server,
+  busy,
+  check,
+}: {
+  label: string;
+  server: Server;
+  busy: boolean;
+  check?: ChannelCheckResult;
+}) {
+  const state = busy ? 'checking' : !check ? 'pending' : check.ok ? 'passed' : 'failed';
+  const { Icon, text } = checkStates[state];
+  return (
+    <div className="email-check-row" data-state={state}>
+      <Icon size={14} className={busy ? 'spin' : undefined} aria-hidden="true" />
+      <span className="email-check-label">
+        <span>{label}</span>
+        {server.host.trim() && (
+          <span className="email-check-host">
+            {server.host.trim()}:{server.port.trim()}
+          </span>
+        )}
+      </span>
+      <span className="email-check-status">{text}</span>
+      {state === 'failed' && check?.detail && (
+        <div className="email-check-error">{check.detail}</div>
+      )}
+    </div>
+  );
+}
+
+export function EmailServerForm({
+  initial,
+  defaultOwnerEmail = '',
+  busy,
+  ready,
+  error,
+  checks,
+  onCancel,
+  onSubmit,
+}: {
   initial?: EmailChannelSummary;
   defaultOwnerEmail?: string;
   busy: boolean;
@@ -23,880 +162,428 @@ export interface EmailServerFormProps {
   error: string;
   checks: ChannelChecks | null;
   onCancel(): void;
-  onSubmit(payload: EmailChannelInput): Promise<boolean>;
-}
-
-type CheckState = 'checking' | 'passed' | 'failed' | 'pending';
-
-function checkRowState(verifying: boolean, check: ChannelCheckResult | undefined): CheckState {
-  if (verifying) return 'checking';
-  if (!check) return 'pending';
-  return check.ok ? 'passed' : 'failed';
-}
-
-function checkStatusText(state: CheckState): string {
-  if (state === 'checking') return 'Checking…';
-  if (state === 'passed') return 'Passed';
-  if (state === 'failed') return 'Failed';
-  return 'Not checked';
-}
-
-function CheckIcon({ state }: { state: CheckState }) {
-  if (state === 'checking') return <LoaderCircle size={14} className="spin" aria-hidden="true" />;
-  if (state === 'passed') return <CircleCheck size={14} aria-hidden="true" />;
-  if (state === 'failed') return <AlertCircle size={14} aria-hidden="true" />;
-  return <CircleDashed size={14} aria-hidden="true" />;
-}
-
-function parsePortValue(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!/^\d{1,5}$/.test(trimmed)) return null;
-  const parsed = Number(trimmed);
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : null;
-}
-
-export function EmailServerForm({
-  mode,
-  initial,
-  defaultOwnerEmail,
-  busy,
-  ready,
-  error,
-  checks,
-  onCancel,
-  onSubmit,
-}: EmailServerFormProps) {
-  const initialOwner =
-    defaultOwnerEmail && normalizeEmailAddress(defaultOwnerEmail)
-      ? normalizeEmailAddress(defaultOwnerEmail)!
-      : '';
-
-  const [address, setAddress] = useState(initial?.address ?? '');
-  const [imapHost, setImapHost] = useState(initial?.imapHost ?? '');
-  const [imapSecurity, setImapSecurity] = useState<EmailSecurityMode>(
-    initial?.imapSecurity ?? 'tls',
+  onSubmit(payload: EmailChannelInput): void;
+}) {
+  const [draft, setDraft] = useState(() => draftFrom(initial));
+  const [primaryOwner, setPrimaryOwner] = useState(
+    () => normalizeEmailAddress(defaultOwnerEmail) ?? '',
   );
-  const [imapPort, setImapPort] = useState(String(initial?.imapPort ?? 993));
-  const [imapPortTouched, setImapPortTouched] = useState(Boolean(initial));
-  const [imapUser, setImapUser] = useState(initial?.imapUser ?? '');
-  const [imapUserTouched, setImapUserTouched] = useState(
-    Boolean(initial && initial.imapUser !== initial.address),
-  );
-  const [imapPassword, setImapPassword] = useState('');
-  const [imapFolder, setImapFolder] = useState(initial?.imapFolder ?? 'INBOX');
-  const [maxOutboundMb, setMaxOutboundMb] = useState(String(initial?.maxOutboundMb ?? 20));
-
-  const [smtpSeparate, setSmtpSeparate] = useState(Boolean(initial?.smtpSeparate));
-  const [smtpHost, setSmtpHost] = useState(initial?.smtpSeparate ? initial.smtpHost : '');
-  const [smtpSecurity, setSmtpSecurity] = useState<EmailSecurityMode>(
-    initial?.smtpSecurity ?? 'starttls',
-  );
-  const [smtpPort, setSmtpPort] = useState(String(initial?.smtpPort ?? 587));
-  const [smtpPortTouched, setSmtpPortTouched] = useState(Boolean(initial));
-  const [smtpAuth, setSmtpAuth] = useState(initial ? initial.smtpAuth : true);
-  const [smtpUser, setSmtpUser] = useState(initial?.smtpUser ?? '');
-  const [smtpPassword, setSmtpPassword] = useState('');
-  const [fromName, setFromName] = useState(initial?.fromName ?? '');
-  const [fromAddress, setFromAddress] = useState(
-    initial?.smtpSeparate && initial.fromAddress !== initial.address ? initial.fromAddress : '',
-  );
-  const [replyToCustom, setReplyToCustom] = useState(
-    Boolean(
-      initial?.replyTo &&
-      normalizeEmailAddress(initial.replyTo) !== normalizeEmailAddress(initial.address),
-    ),
-  );
-  const [replyTo, setReplyTo] = useState(initial?.replyTo ?? '');
-
-  const [primaryOwner, setPrimaryOwner] = useState(initialOwner);
   const [policyOpen, setPolicyOpen] = useState(false);
-  const [policyDraft, setPolicyDraft] = useState<EmailSenderPolicyDraft>(() => ({
-    ownerEmails: initialOwner ? [initialOwner] : [],
+  const [policy, setPolicy] = useState<EmailSenderPolicyDraft>(() => ({
+    ownerEmails: primaryOwner ? [primaryOwner] : [],
     senderMode: 'allowlist',
     allowlist: [],
     denylist: [],
   }));
+  const update = (patch: Partial<typeof draft>) =>
+    setDraft((current) => ({ ...current, ...patch }));
 
-  const [formError, setFormError] = useState('');
-  const [verifying, setVerifying] = useState(false);
-
-  const canKeepImapPassword =
-    mode === 'edit' &&
-    Boolean(initial) &&
-    imapHost.trim().toLowerCase() === initial!.imapHost.trim().toLowerCase() &&
-    imapUser.trim() === initial!.imapUser.trim();
-
-  const hadSavedSmtpPassword = Boolean(
-    initial?.smtpSeparate && initial.smtpAuth && initial.smtpUser,
+  const keepImapPassword = Boolean(
+    initial &&
+    draft.imap.host.trim().toLowerCase() === initial.imapHost.toLowerCase() &&
+    draft.imapUser.trim() === initial.imapUser,
   );
-  const canKeepSmtpPassword =
-    mode === 'edit' &&
-    hadSavedSmtpPassword &&
-    smtpHost.trim().toLowerCase() === initial!.smtpHost.trim().toLowerCase() &&
-    smtpUser.trim() === (initial!.smtpUser ?? '').trim();
-
-  const trimmedAddress = address.trim();
-  const trimmedFrom = fromAddress.trim();
+  const savedSmtpPassword = Boolean(initial?.smtpSeparate && initial.smtpAuth && initial.smtpUser);
+  const keepSmtpPassword = Boolean(
+    savedSmtpPassword &&
+    draft.smtp.host.trim().toLowerCase() === initial?.smtpHost.toLowerCase() &&
+    draft.smtpUser.trim() === initial?.smtpUser,
+  );
+  const address = draft.address.trim();
+  const fromAddress = draft.fromAddress.trim();
   const showReplyTo =
-    smtpSeparate &&
-    Boolean(trimmedFrom) &&
-    trimmedFrom.toLowerCase() !== trimmedAddress.toLowerCase();
+    draft.smtpSeparate &&
+    Boolean(fromAddress) &&
+    fromAddress.toLowerCase() !== address.toLowerCase();
+  const dirty = !initial || JSON.stringify(draft) !== JSON.stringify(draftFrom(initial));
+  const smtpServer = draft.smtpSeparate ? draft.smtp : { ...draft.smtp, host: draft.imap.host };
+  const legDetail = Boolean(checks?.imap?.detail || checks?.smtp?.detail);
+  const extraOwners = policy.ownerEmails.length - 1;
+  const ruleCount = policy[policy.senderMode].length;
 
-  const initialEffectiveReplyTo =
-    initial?.replyTo ??
-    (initial?.smtpSeparate && initial.fromAddress !== initial.address ? initial.address : '');
-  const currentEffectiveReplyTo = replyToCustom
-    ? replyTo.trim()
-    : showReplyTo
-      ? trimmedAddress
-      : '';
-
-  const isDirty =
-    mode === 'setup' ||
-    !initial ||
-    trimmedAddress !== initial.address ||
-    imapHost.trim() !== initial.imapHost ||
-    imapPort.trim() !== String(initial.imapPort) ||
-    imapSecurity !== initial.imapSecurity ||
-    imapUser.trim() !== initial.imapUser ||
-    imapPassword.length > 0 ||
-    (imapFolder.trim() || 'INBOX') !== initial.imapFolder ||
-    maxOutboundMb.trim() !== String(initial.maxOutboundMb) ||
-    smtpSeparate !== initial.smtpSeparate ||
-    smtpPort.trim() !== String(initial.smtpPort) ||
-    smtpSecurity !== initial.smtpSecurity ||
-    (fromName.trim() || 'Nod') !== (initial.fromName || 'Nod') ||
-    (smtpSeparate &&
-      (smtpHost.trim() !== (initial.smtpSeparate ? initial.smtpHost : '') ||
-        smtpAuth !== initial.smtpAuth ||
-        (smtpAuth && (smtpUser.trim() !== (initial.smtpUser ?? '') || smtpPassword.length > 0)) ||
-        (trimmedFrom || trimmedAddress) !== initial.fromAddress ||
-        currentEffectiveReplyTo !== initialEffectiveReplyTo));
-
-  function handleAddressChange(next: string) {
-    setAddress(next);
-    setFormError('');
-    if (!imapUserTouched) setImapUser(next.trim());
-  }
-
-  function handleImapUserChange(next: string) {
-    setImapUser(next);
-    setFormError('');
-    setImapUserTouched(next.trim() !== '' && next.trim() !== address.trim());
-  }
-
-  function handleImapSecurityChange(next: EmailSecurityMode) {
-    setImapSecurity(next);
-    setFormError('');
-    if (!imapPortTouched) setImapPort(String(defaultEmailPort('imap', next)));
-  }
-
-  function handleSmtpSecurityChange(next: EmailSecurityMode) {
-    setSmtpSecurity(next);
-    setFormError('');
-    if (!smtpPortTouched) setSmtpPort(String(defaultEmailPort('smtp', next)));
-  }
-
-  function handlePolicyToggle(open: boolean) {
+  function togglePolicy(open: boolean) {
     if (open) {
-      const trimmed = primaryOwner.trim();
-      const normalized = normalizeEmailAddress(trimmed);
-      setPolicyDraft((current) => {
-        const rest = current.ownerEmails.slice(1).filter((item) => item !== normalized);
-        if (normalized) return { ...current, ownerEmails: [normalized, ...rest] };
-        if (!trimmed) return { ...current, ownerEmails: rest };
-        return current;
-      });
-    } else if (policyDraft.ownerEmails.length > 0) {
-      setPrimaryOwner(policyDraft.ownerEmails[0]!);
+      const owner = normalizeEmailAddress(primaryOwner);
+      const rest = policy.ownerEmails.slice(1).filter((item) => item !== owner);
+      setPolicy({ ...policy, ownerEmails: owner ? [owner, ...rest] : rest });
     } else {
-      setPrimaryOwner('');
+      setPrimaryOwner(policy.ownerEmails[0] ?? '');
     }
     setPolicyOpen(open);
   }
 
-  function resolveSetupOwners(): string[] | null {
-    if (policyOpen) {
-      return policyDraft.ownerEmails.length > 0 ? policyDraft.ownerEmails : null;
-    }
-    const normalized = normalizeEmailAddress(primaryOwner);
-    if (!normalized) return null;
-    if (policyDraft.ownerEmails.length <= 1) return [normalized];
-    return [normalized, ...policyDraft.ownerEmails.slice(1).filter((item) => item !== normalized)];
-  }
-
-  async function handleSubmit(event: React.FormEvent) {
+  function submit(event: React.FormEvent) {
     event.preventDefault();
     if (busy || !ready) return;
-    setFormError('');
-
-    const normalizedAddress = normalizeEmailAddress(address);
-    if (!normalizedAddress) {
-      setFormError('Enter a valid mailbox email address.');
-      return;
-    }
-    if (!imapHost.trim()) {
-      setFormError('Enter the IMAP host.');
-      return;
-    }
-    const parsedImapPort = parsePortValue(imapPort);
-    if (!parsedImapPort) {
-      setFormError('IMAP port must be between 1 and 65535.');
-      return;
-    }
-    if (!imapUser.trim()) {
-      setFormError('Enter the IMAP username.');
-      return;
-    }
-    if (!canKeepImapPassword && !imapPassword) {
-      setFormError(
-        mode === 'edit'
-          ? 'Enter the password for the updated IMAP host or username.'
-          : 'Enter the mailbox password.',
-      );
-      return;
-    }
-
-    const parsedSmtpPort = parsePortValue(smtpPort);
-    if (!parsedSmtpPort) {
-      setFormError('SMTP port must be between 1 and 65535.');
-      return;
-    }
-
-    let normalizedFrom: string | undefined;
-    let normalizedReplyTo: string | undefined;
-    if (smtpSeparate) {
-      if (!smtpHost.trim()) {
-        setFormError('Enter the SMTP relay host.');
-        return;
-      }
-      if (smtpAuth) {
-        if (!smtpUser.trim()) {
-          setFormError('Enter the SMTP username.');
-          return;
-        }
-        if (!canKeepSmtpPassword && !smtpPassword) {
-          setFormError(
-            mode === 'edit' && hadSavedSmtpPassword
-              ? 'Enter the password for the updated SMTP host or username.'
-              : 'Enter the SMTP password.',
-          );
-          return;
-        }
-      }
-      if (trimmedFrom) {
-        const parsedFrom = normalizeEmailAddress(trimmedFrom);
-        if (!parsedFrom) {
-          setFormError('Enter a valid From email address.');
-          return;
-        }
-        normalizedFrom = parsedFrom;
-      }
-      if (normalizedFrom && normalizedFrom !== normalizedAddress) {
-        if (replyToCustom) {
-          const parsedReply = normalizeEmailAddress(replyTo);
-          if (!parsedReply) {
-            setFormError('Enter a valid Reply-To email address.');
-            return;
-          }
-          normalizedReplyTo = parsedReply;
-        } else {
-          normalizedReplyTo = normalizedAddress;
-        }
-      }
-    }
-
-    const parsedMaxMb = Number(maxOutboundMb.trim());
-    if (!Number.isInteger(parsedMaxMb) || parsedMaxMb < 1 || parsedMaxMb > 100) {
-      setFormError('Max outbound email size must be between 1 and 100 MB.');
-      return;
-    }
-
-    let ownerEmails: string[];
-    let senderMode = initial?.senderMode ?? policyDraft.senderMode;
-    let allowlist = initial?.allowlist ?? policyDraft.allowlist;
-    let denylist = initial?.denylist ?? policyDraft.denylist;
-    if (mode === 'setup') {
-      const resolvedOwners = resolveSetupOwners();
-      if (!resolvedOwners) {
-        setFormError('Add at least one valid email address for yourself.');
-        return;
-      }
-      ownerEmails = resolvedOwners;
-      senderMode = policyDraft.senderMode;
-      allowlist = policyDraft.allowlist;
-      denylist = policyDraft.denylist;
-    } else {
-      ownerEmails = initial?.ownerEmails ?? [];
-    }
-
-    const payload: EmailChannelInput = {
-      address: normalizedAddress,
-      imapHost: imapHost.trim(),
-      imapPort: parsedImapPort,
-      imapSecurity,
-      imapUser: imapUser.trim(),
-      ...(imapPassword
-        ? { imapPassword }
-        : canKeepImapPassword
+    const senders: EmailSenderPolicyDraft = initial ?? {
+      ...policy,
+      ownerEmails: policyOpen
+        ? policy.ownerEmails
+        : [primaryOwner.trim(), ...policy.ownerEmails.slice(1)],
+    };
+    onSubmit({
+      address,
+      imapHost: draft.imap.host.trim(),
+      imapPort: Number(draft.imap.port),
+      imapSecurity: draft.imap.security,
+      imapUser: draft.imapUser.trim(),
+      ...(draft.imapPassword
+        ? { imapPassword: draft.imapPassword }
+        : keepImapPassword
           ? { keepSavedImapPassword: true }
           : {}),
-      imapFolder: imapFolder.trim() || 'INBOX',
-      smtpSeparate,
-      smtpPort: parsedSmtpPort,
-      smtpSecurity,
-      ...(smtpSeparate
-        ? {
-            smtpHost: smtpHost.trim(),
-            smtpAuth,
-            ...(smtpAuth
-              ? {
-                  smtpUser: smtpUser.trim(),
-                  ...(smtpPassword
-                    ? { smtpPassword }
-                    : canKeepSmtpPassword
-                      ? { keepSavedSmtpPassword: true }
-                      : {}),
-                }
+      imapFolder: draft.imapFolder.trim() || 'INBOX',
+      smtpSeparate: draft.smtpSeparate,
+      smtpPort: Number(draft.smtp.port),
+      smtpSecurity: draft.smtp.security,
+      ...(draft.smtpSeparate && {
+        smtpHost: draft.smtp.host.trim(),
+        smtpAuth: draft.smtpAuth,
+        ...(draft.smtpAuth && {
+          smtpUser: draft.smtpUser.trim(),
+          ...(draft.smtpPassword
+            ? { smtpPassword: draft.smtpPassword }
+            : keepSmtpPassword
+              ? { keepSavedSmtpPassword: true }
               : {}),
-            ...(normalizedFrom ? { fromAddress: normalizedFrom } : {}),
-            ...(normalizedReplyTo ? { replyTo: normalizedReplyTo } : {}),
-          }
-        : {}),
-      ...(fromName.trim() ? { fromName: fromName.trim() } : {}),
-      maxOutboundMb: parsedMaxMb,
-      ownerEmails,
-      senderMode,
-      allowlist,
-      denylist,
-      ...(initial?.trustedAuthservId ? { trustedAuthservId: initial.trustedAuthservId } : {}),
-      ...(initial?.allowUnauthenticatedLocal ? { allowUnauthenticatedLocal: true } : {}),
-    };
-
-    setVerifying(true);
-    try {
-      await onSubmit(payload);
-    } finally {
-      setVerifying(false);
-    }
+        }),
+        ...(fromAddress && { fromAddress }),
+        ...(showReplyTo && draft.replyToCustom && { replyTo: draft.replyTo.trim() }),
+      }),
+      ...(draft.fromName.trim() && { fromName: draft.fromName.trim() }),
+      maxOutboundMb: Number(draft.maxOutboundMb),
+      ownerEmails: senders.ownerEmails,
+      senderMode: senders.senderMode,
+      allowlist: senders.allowlist,
+      denylist: senders.denylist,
+      ...(initial?.trustedAuthservId && { trustedAuthservId: initial.trustedAuthservId }),
+      ...(initial?.allowUnauthenticatedLocal && { allowUnauthenticatedLocal: true }),
+    });
   }
 
-  const showCheckStrip = verifying || checks !== null;
-  const imapState = checkRowState(verifying, checks?.imap);
-  const smtpState = checkRowState(verifying, checks?.smtp);
-  const effectiveSmtpHost = smtpSeparate ? smtpHost.trim() : imapHost.trim();
-  const hasDetailedLegError = Boolean(checks?.imap?.detail || checks?.smtp?.detail);
-  const bannerError = formError || (!hasDetailedLegError ? error : '');
-  const setupPolicyRulesCount =
-    policyDraft.senderMode === 'allowlist'
-      ? policyDraft.allowlist.length
-      : policyDraft.denylist.length;
-  const setupPolicyMeta =
-    setupPolicyRulesCount > 0 || policyDraft.senderMode === 'denylist'
-      ? `${policyDraft.senderMode === 'denylist' ? 'Denylist' : 'Allowlist'} · ${setupPolicyRulesCount}`
-      : '';
+  const fromName = (
+    <Field label="From display name">
+      <Input
+        placeholder="Nod"
+        value={draft.fromName}
+        onChange={(event) => update({ fromName: event.target.value })}
+      />
+    </Field>
+  );
 
   return (
-    <form
-      className="email-form"
-      data-analytics-private
-      onSubmit={(event) => void handleSubmit(event)}
-    >
-      <section className="email-section">
-        <div className="email-section-heading">Inbound mailbox (IMAP)</div>
-        <Field label="Mailbox address">
-          <Input
-            type="email"
-            required
-            autoFocus={mode === 'setup'}
-            spellCheck={false}
-            placeholder="nod@example.com"
-            value={address}
-            disabled={busy}
-            onChange={(event) => handleAddressChange(event.target.value)}
-          />
-        </Field>
-        <div className="email-server-row">
-          <Field label="IMAP host">
-            <Input
-              required
-              spellCheck={false}
-              placeholder="imap.example.com"
-              value={imapHost}
-              disabled={busy}
-              onChange={(event) => {
-                setImapHost(event.target.value);
-                setFormError('');
-              }}
-            />
-          </Field>
-          <Field label="Port">
-            <Input
-              inputMode="numeric"
-              pattern="[0-9]{1,5}"
-              required
-              value={imapPort}
-              disabled={busy}
-              onChange={(event) => {
-                setImapPort(event.target.value);
-                setImapPortTouched(true);
-                setFormError('');
-              }}
-            />
-          </Field>
-          <Field label="Security">
-            <Select
-              className="input"
-              options={emailSecurityOptions}
-              value={imapSecurity}
-              disabled={busy}
-              onValueChange={handleImapSecurityChange}
-            />
-          </Field>
-        </div>
-        <div className="email-field-pair">
-          <Field label="Username">
-            <Input
-              required
-              spellCheck={false}
-              autoComplete="username"
-              placeholder="nod@example.com"
-              value={imapUser}
-              disabled={busy}
-              onChange={(event) => handleImapUserChange(event.target.value)}
-            />
-          </Field>
-          <Field
-            label="Password"
-            hint={
-              mode === 'edit' && !canKeepImapPassword
-                ? 'Enter the password for the updated host or username.'
-                : undefined
-            }
-          >
-            <Input
-              type="password"
-              autoComplete="new-password"
-              required={!canKeepImapPassword}
-              placeholder={
-                canKeepImapPassword
-                  ? 'Leave blank to keep'
-                  : mode === 'edit'
-                    ? 'Enter password for updated login'
-                    : 'Mailbox password'
-              }
-              value={imapPassword}
-              disabled={busy}
-              onChange={(event) => {
-                setImapPassword(event.target.value);
-                setFormError('');
-              }}
-            />
-          </Field>
-        </div>
-
-        <Collapsible.Root>
-          <Collapsible.Trigger className="email-disclosure-trigger" disabled={busy}>
-            <ChevronRight size={14} aria-hidden="true" />
-            <span>Advanced options</span>
-            <span className="email-disclosure-meta">Folder: {imapFolder.trim() || 'INBOX'}</span>
-          </Collapsible.Trigger>
-          <Collapsible.Panel className="email-disclosure-panel">
-            <div className="email-field-pair">
-              <Field label="Mailbox folder" hint="Folder Nod watches for incoming mail.">
-                <Input
-                  spellCheck={false}
-                  placeholder="INBOX"
-                  value={imapFolder}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setImapFolder(event.target.value);
-                    setFormError('');
-                  }}
-                />
-              </Field>
-              <Field
-                label="Max outbound email size (MB)"
-                hint="Total encoded email limit including ~33% base64 attachment overhead (1–100)."
-              >
-                <Input
-                  inputMode="numeric"
-                  pattern="[0-9]{1,3}"
-                  value={maxOutboundMb}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setMaxOutboundMb(event.target.value);
-                    setFormError('');
-                  }}
-                />
-              </Field>
-            </div>
-          </Collapsible.Panel>
-        </Collapsible.Root>
-      </section>
-
-      <section className="email-section">
-        <fieldset className="channel-modes" disabled={busy}>
-          <legend>Outbound sending (SMTP)</legend>
-          <label>
-            <input
-              type="radio"
-              name="email-smtp-mode"
-              checked={!smtpSeparate}
-              onChange={() => {
-                setSmtpSeparate(false);
-                setFormError('');
-              }}
-            />
-            <span className="email-radio-copy">
-              <span>Send through the same mail server</span>
-              <small>
-                Uses your IMAP host and login over SMTP (
-                {smtpPort.trim() || defaultEmailPort('smtp', smtpSecurity)} ·{' '}
-                {emailSecurityLabel(smtpSecurity)}).
-              </small>
-            </span>
-          </label>
-          <label>
-            <input
-              type="radio"
-              name="email-smtp-mode"
-              checked={smtpSeparate}
-              onChange={() => {
-                setSmtpSeparate(true);
-                setFormError('');
-              }}
-            />
-            <span className="email-radio-copy">
-              <span>Use a separate SMTP relay</span>
-              <small>Route replies through a different server or local relay.</small>
-            </span>
-          </label>
-        </fieldset>
-
-        {!smtpSeparate ? (
-          <Collapsible.Root>
-            <Collapsible.Trigger className="email-disclosure-trigger" disabled={busy}>
-              <ChevronRight size={14} aria-hidden="true" />
-              <span>Customize SMTP port or From name</span>
-            </Collapsible.Trigger>
-            <Collapsible.Panel className="email-disclosure-panel">
-              <div className="email-field-pair">
-                <Field label="SMTP port">
-                  <Input
-                    inputMode="numeric"
-                    pattern="[0-9]{1,5}"
-                    required
-                    value={smtpPort}
-                    disabled={busy}
-                    onChange={(event) => {
-                      setSmtpPort(event.target.value);
-                      setSmtpPortTouched(true);
-                      setFormError('');
-                    }}
-                  />
-                </Field>
-                <Field label="Security">
-                  <Select
-                    className="input"
-                    options={emailSecurityOptions}
-                    value={smtpSecurity}
-                    disabled={busy}
-                    onValueChange={handleSmtpSecurityChange}
-                  />
-                </Field>
-              </div>
-              <Field label="From display name">
-                <Input
-                  placeholder="Nod"
-                  value={fromName}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setFromName(event.target.value);
-                    setFormError('');
-                  }}
-                />
-              </Field>
-            </Collapsible.Panel>
-          </Collapsible.Root>
-        ) : (
-          <div className="email-subpanel">
-            <div className="email-server-row">
-              <Field label="SMTP host">
-                <Input
-                  required
-                  spellCheck={false}
-                  placeholder="smtp.example.com"
-                  value={smtpHost}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setSmtpHost(event.target.value);
-                    setFormError('');
-                  }}
-                />
-              </Field>
-              <Field label="Port">
-                <Input
-                  inputMode="numeric"
-                  pattern="[0-9]{1,5}"
-                  required
-                  value={smtpPort}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setSmtpPort(event.target.value);
-                    setSmtpPortTouched(true);
-                    setFormError('');
-                  }}
-                />
-              </Field>
-              <Field label="Security">
-                <Select
-                  className="input"
-                  options={emailSecurityOptions}
-                  value={smtpSecurity}
-                  disabled={busy}
-                  onValueChange={handleSmtpSecurityChange}
-                />
-              </Field>
-            </div>
-
-            <div className="email-switch-row">
-              <div className="email-switch-copy">
-                <span className="field-label">Relay requires authentication</span>
-                <small>Turn off for trusted LAN relays without login.</small>
-              </div>
-              <Switch
-                checked={smtpAuth}
-                disabled={busy}
-                aria-label="Relay requires authentication"
-                onCheckedChange={(checked) => {
-                  setSmtpAuth(checked);
-                  setFormError('');
-                }}
-              />
-            </div>
-
-            {smtpAuth && (
-              <div className="email-field-pair">
-                <Field label="SMTP username">
-                  <Input
-                    required
-                    spellCheck={false}
-                    autoComplete="off"
-                    placeholder="relay-user"
-                    value={smtpUser}
-                    disabled={busy}
-                    onChange={(event) => {
-                      setSmtpUser(event.target.value);
-                      setFormError('');
-                    }}
-                  />
-                </Field>
-                <Field
-                  label="SMTP password"
-                  hint={
-                    mode === 'edit' && hadSavedSmtpPassword && !canKeepSmtpPassword
-                      ? 'Enter the password for the updated host or username.'
-                      : undefined
-                  }
-                >
-                  <Input
-                    type="password"
-                    autoComplete="new-password"
-                    required={!canKeepSmtpPassword}
-                    placeholder={
-                      canKeepSmtpPassword
-                        ? 'Leave blank to keep'
-                        : mode === 'edit' && hadSavedSmtpPassword
-                          ? 'Enter password for updated login'
-                          : 'Relay password'
-                    }
-                    value={smtpPassword}
-                    disabled={busy}
-                    onChange={(event) => {
-                      setSmtpPassword(event.target.value);
-                      setFormError('');
-                    }}
-                  />
-                </Field>
-              </div>
-            )}
-
-            <div className="email-field-pair">
-              <Field label="From display name">
-                <Input
-                  placeholder="Nod"
-                  value={fromName}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setFromName(event.target.value);
-                    setFormError('');
-                  }}
-                />
-              </Field>
-              <Field label="From address">
-                <Input
-                  type="email"
-                  spellCheck={false}
-                  placeholder={trimmedAddress || 'nod@example.com'}
-                  value={fromAddress}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setFromAddress(event.target.value);
-                    setFormError('');
-                  }}
-                />
-              </Field>
-            </div>
-
-            {showReplyTo && (
-              <div className="email-reply-to-box">
-                <div className="email-reply-to-head">
-                  <span>Reply-To</span>
-                  <span className="email-policy-badge">{replyToCustom ? 'Custom' : 'Auto'}</span>
-                  <button
-                    type="button"
-                    className="email-reply-to-action"
-                    disabled={busy}
-                    onClick={() => {
-                      if (replyToCustom) {
-                        setReplyToCustom(false);
-                        setReplyTo('');
-                      } else {
-                        setReplyToCustom(true);
-                        if (!replyTo) setReplyTo(trimmedAddress);
-                      }
-                      setFormError('');
-                    }}
-                  >
-                    {replyToCustom ? 'Use mailbox' : 'Edit'}
-                  </button>
-                </div>
-                {replyToCustom ? (
-                  <>
-                    <Input
-                      type="email"
-                      spellCheck={false}
-                      aria-label="Reply-To address"
-                      placeholder={trimmedAddress || 'replies@example.com'}
-                      value={replyTo}
-                      disabled={busy}
-                      onChange={(event) => {
-                        setReplyTo(event.target.value);
-                        setFormError('');
-                      }}
-                    />
-                    <span className="email-reply-to-hint">
-                      Replies return to this address instead of your inbound mailbox.
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="email-reply-to-value">
-                      {trimmedAddress || 'Inbound mailbox'}
-                    </span>
-                    <span className="email-reply-to-hint">
-                      Replies return to your inbound mailbox so Nod stays in the thread.
-                    </span>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
-      {mode === 'setup' && (
+    <form data-analytics-private onSubmit={submit}>
+      <fieldset className="email-form" disabled={busy}>
         <section className="email-section">
-          <div className="email-section-heading">Who can email Nod</div>
-          {!policyOpen && (
+          <div className="email-section-heading">Inbound mailbox (IMAP)</div>
+          <Field label="Mailbox address">
+            <Input
+              type="email"
+              required
+              autoFocus={!initial}
+              spellCheck={false}
+              placeholder="nod@example.com"
+              value={draft.address}
+              onChange={(event) => {
+                const next = event.target.value;
+                const user = draft.imapUser.trim();
+                update({
+                  address: next,
+                  imapUser: !user || user === address ? next.trim() : draft.imapUser,
+                });
+              }}
+            />
+          </Field>
+          <ServerFields
+            protocol="imap"
+            withHost
+            value={draft.imap}
+            busy={busy}
+            onChange={(imap) => update({ imap })}
+          />
+          <div className="email-field-pair">
+            <Field label="Username">
+              <Input
+                required
+                spellCheck={false}
+                autoComplete="username"
+                placeholder="nod@example.com"
+                value={draft.imapUser}
+                onChange={(event) => update({ imapUser: event.target.value })}
+              />
+            </Field>
             <Field
-              label="Your email address"
+              label="Password"
               hint={
-                policyDraft.ownerEmails.length > 1
-                  ? `Two-way chat with Nod. +${policyDraft.ownerEmails.length - 1} more owner ${policyDraft.ownerEmails.length - 1 === 1 ? 'address' : 'addresses'} configured below.`
-                  : 'Two-way chat with Nod. You can add more addresses or sender rules below.'
+                initial && !keepImapPassword
+                  ? 'Enter the password for the updated host or username.'
+                  : undefined
               }
             >
               <Input
-                type="email"
-                required
-                spellCheck={false}
-                placeholder="you@example.com"
-                value={primaryOwner}
-                disabled={busy}
-                onChange={(event) => {
-                  setPrimaryOwner(event.target.value);
-                  setFormError('');
-                }}
+                type="password"
+                autoComplete="new-password"
+                required={!keepImapPassword}
+                placeholder={keepImapPassword ? 'Leave blank to keep' : 'Mailbox password'}
+                value={draft.imapPassword}
+                onChange={(event) => update({ imapPassword: event.target.value })}
               />
             </Field>
-          )}
-          <Collapsible.Root open={policyOpen} onOpenChange={handlePolicyToggle}>
-            <Collapsible.Trigger className="email-disclosure-trigger" disabled={busy}>
+          </div>
+          <Collapsible.Root>
+            <Collapsible.Trigger className="email-disclosure-trigger">
               <ChevronRight size={14} aria-hidden="true" />
-              <span>Add more senders or change sender policy</span>
-              {setupPolicyMeta && <span className="email-disclosure-meta">{setupPolicyMeta}</span>}
+              <span>Advanced options</span>
+              <span className="email-disclosure-meta">
+                Folder: {draft.imapFolder.trim() || 'INBOX'}
+              </span>
             </Collapsible.Trigger>
             <Collapsible.Panel className="email-disclosure-panel">
-              <EmailSenderPolicyEditor
-                value={policyDraft}
-                onChange={(next) => {
-                  setPolicyDraft(next);
-                  setFormError('');
-                }}
-                disabled={busy}
-              />
+              <div className="email-field-pair">
+                <Field label="Mailbox folder" hint="Folder Nod watches for incoming mail.">
+                  <Input
+                    spellCheck={false}
+                    placeholder="INBOX"
+                    value={draft.imapFolder}
+                    onChange={(event) => update({ imapFolder: event.target.value })}
+                  />
+                </Field>
+                <Field
+                  label="Max outbound email size (MB)"
+                  hint="Total encoded email limit including ~33% base64 attachment overhead (1–100)."
+                >
+                  <Input
+                    inputMode="numeric"
+                    pattern="[0-9]{1,3}"
+                    required
+                    value={draft.maxOutboundMb}
+                    onChange={(event) => update({ maxOutboundMb: event.target.value })}
+                  />
+                </Field>
+              </div>
             </Collapsible.Panel>
           </Collapsible.Root>
         </section>
-      )}
 
-      {showCheckStrip && (
-        <div className="email-check-strip" aria-live="polite">
-          <div className="email-check-row" data-state={imapState}>
-            <CheckIcon state={imapState} />
-            <span className="email-check-label">
-              <span>Inbound (IMAP)</span>
-              {imapHost.trim() && (
-                <span className="email-check-host">
-                  {imapHost.trim()}:{imapPort.trim() || defaultEmailPort('imap', imapSecurity)}
-                </span>
+        <section className="email-section">
+          <fieldset className="channel-modes">
+            <legend>Outbound sending (SMTP)</legend>
+            <label>
+              <input
+                type="radio"
+                name="email-smtp-mode"
+                checked={!draft.smtpSeparate}
+                onChange={() => update({ smtpSeparate: false })}
+              />
+              <span className="email-radio-copy">
+                <span>Send through the same mail server</span>
+                <small>
+                  Uses your IMAP host and login over SMTP ({draft.smtp.port.trim()} ·{' '}
+                  {emailSecurityLabel(draft.smtp.security)}).
+                </small>
+              </span>
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="email-smtp-mode"
+                checked={draft.smtpSeparate}
+                onChange={() => update({ smtpSeparate: true })}
+              />
+              <span className="email-radio-copy">
+                <span>Use a separate SMTP relay</span>
+                <small>Route replies through a different server or local relay.</small>
+              </span>
+            </label>
+          </fieldset>
+
+          {!draft.smtpSeparate ? (
+            <Collapsible.Root>
+              <Collapsible.Trigger className="email-disclosure-trigger">
+                <ChevronRight size={14} aria-hidden="true" />
+                <span>Customize SMTP port or From name</span>
+              </Collapsible.Trigger>
+              <Collapsible.Panel className="email-disclosure-panel">
+                <ServerFields
+                  protocol="smtp"
+                  withHost={false}
+                  value={draft.smtp}
+                  busy={busy}
+                  onChange={(smtp) => update({ smtp })}
+                />
+                {fromName}
+              </Collapsible.Panel>
+            </Collapsible.Root>
+          ) : (
+            <div className="email-subpanel">
+              <ServerFields
+                protocol="smtp"
+                withHost
+                value={draft.smtp}
+                busy={busy}
+                onChange={(smtp) => update({ smtp })}
+              />
+              <div className="email-switch-row">
+                <div className="email-switch-copy">
+                  <span className="field-label">Relay requires authentication</span>
+                  <small>Turn off for trusted LAN relays without login.</small>
+                </div>
+                <Switch
+                  checked={draft.smtpAuth}
+                  aria-label="Relay requires authentication"
+                  onCheckedChange={(smtpAuth) => update({ smtpAuth })}
+                />
+              </div>
+              {draft.smtpAuth && (
+                <div className="email-field-pair">
+                  <Field label="SMTP username">
+                    <Input
+                      required
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder="relay-user"
+                      value={draft.smtpUser}
+                      onChange={(event) => update({ smtpUser: event.target.value })}
+                    />
+                  </Field>
+                  <Field
+                    label="SMTP password"
+                    hint={
+                      savedSmtpPassword && !keepSmtpPassword
+                        ? 'Enter the password for the updated host or username.'
+                        : undefined
+                    }
+                  >
+                    <Input
+                      type="password"
+                      autoComplete="new-password"
+                      required={!keepSmtpPassword}
+                      placeholder={keepSmtpPassword ? 'Leave blank to keep' : 'Relay password'}
+                      value={draft.smtpPassword}
+                      onChange={(event) => update({ smtpPassword: event.target.value })}
+                    />
+                  </Field>
+                </div>
               )}
-            </span>
-            <span className="email-check-status">{checkStatusText(imapState)}</span>
-            {imapState === 'failed' && checks?.imap?.detail && (
-              <div className="email-check-error">{checks.imap.detail}</div>
-            )}
-          </div>
-          <div className="email-check-row" data-state={smtpState}>
-            <CheckIcon state={smtpState} />
-            <span className="email-check-label">
-              <span>Outbound (SMTP)</span>
-              {effectiveSmtpHost && (
-                <span className="email-check-host">
-                  {effectiveSmtpHost}:{smtpPort.trim() || defaultEmailPort('smtp', smtpSecurity)}
-                </span>
+              <div className="email-field-pair">
+                {fromName}
+                <Field label="From address">
+                  <Input
+                    type="email"
+                    spellCheck={false}
+                    placeholder={address || 'nod@example.com'}
+                    value={draft.fromAddress}
+                    onChange={(event) => update({ fromAddress: event.target.value })}
+                  />
+                </Field>
+              </div>
+              {showReplyTo && (
+                <div className="email-reply-to-box">
+                  <div className="email-reply-to-head">
+                    <span>Reply-To</span>
+                    <span className="email-policy-badge">
+                      {draft.replyToCustom ? 'Custom' : 'Auto'}
+                    </span>
+                    <button
+                      type="button"
+                      className="email-reply-to-action"
+                      onClick={() =>
+                        update(
+                          draft.replyToCustom
+                            ? { replyToCustom: false, replyTo: '' }
+                            : { replyToCustom: true, replyTo: draft.replyTo || address },
+                        )
+                      }
+                    >
+                      {draft.replyToCustom ? 'Use mailbox' : 'Edit'}
+                    </button>
+                  </div>
+                  {draft.replyToCustom ? (
+                    <Input
+                      type="email"
+                      required
+                      spellCheck={false}
+                      aria-label="Reply-To address"
+                      placeholder={address || 'replies@example.com'}
+                      value={draft.replyTo}
+                      onChange={(event) => update({ replyTo: event.target.value })}
+                    />
+                  ) : (
+                    <span className="email-reply-to-value">{address || 'Inbound mailbox'}</span>
+                  )}
+                  <span className="email-reply-to-hint">
+                    {draft.replyToCustom
+                      ? 'Replies return to this address instead of your inbound mailbox.'
+                      : 'Replies return to your inbound mailbox so Nod stays in the thread.'}
+                  </span>
+                </div>
               )}
-            </span>
-            <span className="email-check-status">{checkStatusText(smtpState)}</span>
-            {smtpState === 'failed' && checks?.smtp?.detail && (
-              <div className="email-check-error">{checks.smtp.detail}</div>
+            </div>
+          )}
+        </section>
+
+        {!initial && (
+          <section className="email-section">
+            <div className="email-section-heading">Who can email Nod</div>
+            {!policyOpen && (
+              <Field
+                label="Your email address"
+                hint={
+                  extraOwners > 0
+                    ? `Two-way chat with Nod. +${extraOwners} more owner ${extraOwners === 1 ? 'address' : 'addresses'} configured below.`
+                    : 'Two-way chat with Nod. You can add more addresses or sender rules below.'
+                }
+              >
+                <Input
+                  type="email"
+                  required
+                  spellCheck={false}
+                  placeholder="you@example.com"
+                  value={primaryOwner}
+                  onChange={(event) => setPrimaryOwner(event.target.value)}
+                />
+              </Field>
             )}
+            <Collapsible.Root open={policyOpen} onOpenChange={togglePolicy}>
+              <Collapsible.Trigger className="email-disclosure-trigger">
+                <ChevronRight size={14} aria-hidden="true" />
+                <span>Add more senders or change sender policy</span>
+                {(ruleCount > 0 || policy.senderMode === 'denylist') && (
+                  <span className="email-disclosure-meta">
+                    {policy.senderMode === 'denylist' ? 'Denylist' : 'Allowlist'} · {ruleCount}
+                  </span>
+                )}
+              </Collapsible.Trigger>
+              <Collapsible.Panel className="email-disclosure-panel">
+                <EmailSenderPolicyEditor value={policy} onChange={setPolicy} disabled={busy} />
+              </Collapsible.Panel>
+            </Collapsible.Root>
+          </section>
+        )}
+
+        {(busy || checks) && (
+          <div className="email-check-strip" aria-live="polite">
+            <CheckRow label="Inbound (IMAP)" server={draft.imap} busy={busy} check={checks?.imap} />
+            <CheckRow
+              label="Outbound (SMTP)"
+              server={smtpServer}
+              busy={busy}
+              check={checks?.smtp}
+            />
           </div>
+        )}
+
+        {error && !legDetail && <Notice>{error}</Notice>}
+
+        <div className="channel-wizard-actions">
+          <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy || !ready || !dirty}>
+            {busy ? 'Verifying…' : initial ? 'Verify & save' : 'Verify & connect'}
+          </Button>
         </div>
-      )}
-
-      {bannerError && <Notice>{bannerError}</Notice>}
-
-      <div className="channel-wizard-actions">
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={busy || !ready || (mode === 'edit' && !isDirty)}>
-          {busy ? 'Verifying…' : mode === 'setup' ? 'Verify & connect' : 'Verify & save'}
-        </Button>
-      </div>
+      </fieldset>
     </form>
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChannelProvider, ChannelSetupSummary } from '../../shared/contracts';
 import { api, ApiError, errorMessage, type ChannelChecks } from '../lib/api';
-import type { EmailChannelInput, EmailPolicyPatchInput } from '../lib/email-channel';
+import type { EmailChannelInput, EmailSenderPolicyDraft } from '../lib/email-channel';
 import type { ChannelResponse, ChannelSettings } from '../lib/secondary-pages';
 
 type SetupResult = { channel: ChannelSetupSummary; pairingUrl?: string };
@@ -172,51 +172,35 @@ export function useChannelSettings({
   }
 
   async function saveEmail(body: EmailChannelInput) {
-    if (action.current) return { ok: false, checks: null as ChannelChecks | null };
+    if (action.current) return false;
     setError('');
     setEmailChecks(null);
-    let latest: ChannelSetupSummary | undefined;
-    let checks: ChannelChecks | null = null;
-    let failureMessage = '';
     const result = await perform(
       '/api/channel-settings/email',
       { method: 'PUT', body: JSON.stringify(body) },
       async (message, signal, cause) => {
-        failureMessage = message;
-        checks = cause instanceof ApiError ? (cause.checks ?? null) : null;
-        latest = (await load())?.channels.find((item) => item.provider === 'email');
-        if (!signal.aborted) {
-          setError(message);
-          setEmailChecks(checks);
-        }
+        await load();
+        if (signal.aborted) return;
+        setError(message);
+        setEmailChecks(cause instanceof ApiError ? (cause.checks ?? null) : null);
       },
     );
-    if (result) {
-      const passed: ChannelChecks = { imap: { ok: true }, smtp: { ok: true } };
-      setEmailChecks(passed);
-      void load();
-      return { ok: true, channel: result.channel, checks: passed };
-    }
-    return { ok: false, channel: latest, error: failureMessage, checks };
+    if (result) void load();
+    return Boolean(result);
   }
 
-  async function patchEmailPolicy(body: EmailPolicyPatchInput) {
-    if (action.current) return { ok: false };
+  async function patchEmailPolicy(body: EmailSenderPolicyDraft) {
+    if (action.current) return false;
     setError('');
-    let failureMessage = '';
     const result = await perform(
       '/api/channel-settings/email/policy',
       { method: 'PATCH', body: JSON.stringify(body) },
       (message, signal) => {
-        failureMessage = message;
         if (!signal.aborted) setError(message);
       },
     );
-    if (result) {
-      void load();
-      return { ok: true, channel: result.channel };
-    }
-    return { ok: false, error: failureMessage };
+    if (result) void load();
+    return Boolean(result);
   }
 
   async function pairingLink(provider: ChannelProvider) {

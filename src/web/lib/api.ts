@@ -178,28 +178,6 @@ async function request<T>(
   }
 }
 
-function parseChannelCheck(value: unknown): ChannelCheckResult | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const record = value as Record<string, unknown>;
-  if (typeof record.ok !== 'boolean') return undefined;
-  return {
-    ok: record.ok,
-    ...(typeof record.detail === 'string' && record.detail.trim() ? { detail: record.detail } : {}),
-  };
-}
-
-function parseChannelChecks(value: unknown): ChannelChecks | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const record = value as Record<string, unknown>;
-  const imap = parseChannelCheck(record.imap);
-  const smtp = parseChannelCheck(record.smtp);
-  if (!imap && !smtp) return undefined;
-  return {
-    ...(imap ? { imap } : {}),
-    ...(smtp ? { smtp } : {}),
-  };
-}
-
 export async function responseError(response: Response, signal?: AbortSignal) {
   const body = (await response.json().catch(() => null)) as {
     error?: unknown;
@@ -232,7 +210,7 @@ export async function responseError(response: Response, signal?: AbortSignal) {
     typeof body?.step === 'string' ? body.step : undefined,
     workspaces,
     typeof body?.code === 'string' ? body.code : undefined,
-    parseChannelChecks(body?.checks),
+    body?.checks && typeof body.checks === 'object' ? (body.checks as ChannelChecks) : undefined,
   );
 }
 

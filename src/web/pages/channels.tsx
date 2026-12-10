@@ -12,11 +12,10 @@ import {
   Unlink,
   UserRound,
 } from '../components/icons';
-import { EmailManage } from '../components/email-manage';
+import { EmailManage, EmailReceivedAt } from '../components/email-manage';
 import { EmailServerForm } from '../components/email-server-form';
 import { IntegrationCard } from '../components/integration-card';
 import { TelegramLink, TelegramSetup } from '../components/telegram-setup';
-import { Tooltip } from '../components/tooltip';
 import {
   WhatsAppSetup,
   whatsappSetupHeading,
@@ -28,14 +27,11 @@ import type {
   ChannelSetupSummary,
 } from '../../shared/contracts';
 import { telegramState, useChannelSettings } from '../hooks/use-channel-settings';
-import { formatDateTime, formatFullDateTime } from '../lib/date-format';
-import {
-  formatEmailRejectedSummary,
-  formatRelativeEmailTime,
-  latestEmailReceivedAt,
-} from '../lib/email-channel';
+import { formatDateTime } from '../lib/date-format';
+import { formatEmailRejectedSummary, latestEmailReceivedAt } from '../lib/email-channel';
 import { channelSetupBody, telegramBotUrl } from '../lib/secondary-pages';
 import { sessionStore } from '../lib/session';
+import { cn } from '../lib/utils';
 import {
   AlertDialog,
   Button,
@@ -308,52 +304,30 @@ function ChannelCard({
       Reconnect
     </Button>
   ) : null;
-  const emailDetail = (() => {
-    if (provider.id !== 'email') return undefined;
-    const managedPrefix = setup?.managed ? 'Managed by your server.' : null;
-    if (error) {
-      return (
-        <>
-          {managedPrefix ? `${managedPrefix} ` : null}
-          <span data-analytics-private>{error}</span>
-        </>
-      );
-    }
-    if (
-      connected &&
-      !needsDelivery &&
-      !needsPairing &&
-      (lastMessageAt !== undefined || diagnostics !== undefined)
-    ) {
-      const receivedAt = latestEmailReceivedAt(lastMessageAt, diagnostics);
-      const rejectedSummary = formatEmailRejectedSummary(diagnostics, 'compact');
-      return (
-        <>
-          {managedPrefix ? `${managedPrefix} ` : null}
-          {receivedAt ? (
-            <>
-              <Tooltip content={formatFullDateTime(receivedAt)}>
-                <span>{formatRelativeEmailTime(receivedAt)}</span>
-              </Tooltip>
-              {rejectedSummary ? ` · ${rejectedSummary}` : null}
-            </>
-          ) : rejectedSummary ? (
-            `No emails received yet · ${rejectedSummary}`
-          ) : (
-            'No emails received yet.'
-          )}
-        </>
-      );
-    }
-    return managedPrefix ?? undefined;
-  })();
+  const activity = connected && !needsDelivery && !needsPairing;
+  const receivedAt = latestEmailReceivedAt(lastMessageAt, diagnostics);
+  const rejected = formatEmailRejectedSummary(diagnostics, 'compact');
   const detail =
     provider.id === 'email'
-      ? emailDetail
+      ? (setup?.managed || error || (activity && (lastMessageAt !== undefined || diagnostics))) && (
+          <>
+            {setup?.managed && 'Managed by your server. '}
+            {error ? (
+              <span data-analytics-private>{error}</span>
+            ) : (
+              activity && (
+                <>
+                  {receivedAt ? <EmailReceivedAt at={receivedAt} /> : 'No emails received yet'}
+                  {rejected ? ` · ${rejected}` : !receivedAt && '.'}
+                </>
+              )
+            )}
+          </>
+        )
       : [
           setup?.managed ? 'Managed by your server.' : '',
           error ||
-            (connected && !needsDelivery && !needsPairing && lastMessageAt !== undefined
+            (activity && lastMessageAt !== undefined
               ? lastMessageAt
                 ? `Last message from you: ${formatDateTime(lastMessageAt)}.`
                 : 'No message from you yet.'
@@ -758,15 +732,11 @@ export function Channels() {
         }}
       >
         <DialogContent
-          className={
-            editing === 'email'
-              ? managing
-                ? 'channel-wizard app-manage-dialog channel-manage-dialog email-dialog'
-                : 'channel-wizard email-dialog'
-              : managing
-                ? 'channel-wizard app-manage-dialog channel-manage-dialog'
-                : 'channel-wizard'
-          }
+          className={cn(
+            'channel-wizard',
+            managing && 'app-manage-dialog channel-manage-dialog',
+            editing === 'email' && 'email-dialog',
+          )}
           initialFocus={() => {
             const back = returnToDisconnect.current;
             returnToDisconnect.current = false;
@@ -789,9 +759,9 @@ export function Channels() {
               error={error}
               checks={emailChecks}
               manageTitleRef={manageTitle}
-              onSaveServers={async (payload) => (await saveEmail(payload)).ok}
+              onSaveServers={saveEmail}
               onSavePolicy={patchEmailPolicy}
-              onReconnect={() => reconnect('email')}
+              onReconnect={() => void reconnect('email')}
               onDisconnect={() => confirmDisconnect('email')}
               onClearFeedback={() => {
                 setError('');
@@ -902,18 +872,13 @@ export function Channels() {
                 Connect a dedicated mailbox for Nod. Credentials stay encrypted on this server.
               </DialogDescription>
               <EmailServerForm
-                mode="setup"
                 defaultOwnerEmail={accountEmail}
                 busy={busy}
                 ready={Boolean(settings?.ready)}
                 error={error}
                 checks={emailChecks}
                 onCancel={close}
-                onSubmit={async (payload) => {
-                  const result = await saveEmail(payload);
-                  if (result.ok) close();
-                  return result.ok;
-                }}
+                onSubmit={(payload) => void saveEmail(payload).then((ok) => ok && close())}
               />
             </>
           ) : editing === 'telegram' ? (
