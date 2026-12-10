@@ -438,7 +438,6 @@ export interface EmailChannelSummary {
   denylist: string[];
   trustedAuthservId?: string;
   allowUnauthenticatedLocal?: boolean;
-  uidplusSupported?: boolean;
 }
 export interface ChannelDiagnostics {
   lastReceivedAt?: string | null;

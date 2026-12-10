@@ -120,7 +120,6 @@ const emailSummarySchema = z.object({
   denylist: z.array(z.string().min(1).max(320)).max(200),
   trustedAuthservId: z.string().min(1).max(255).optional(),
   allowUnauthenticatedLocal: z.boolean().optional(),
-  uidplusSupported: z.boolean().optional(),
 });
 
 const emailPolicySchema = z

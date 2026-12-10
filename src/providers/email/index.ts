@@ -383,7 +383,6 @@ export function createEmailTransport(options: EmailTransportOptions): MessagingT
       threadId: from,
       text: email.text,
       ...(email.promptContext ? { promptContext: email.promptContext } : {}),
-      ...(email.subject ? { subject: email.subject } : {}),
       ...(role === 'owner' && email.replyTo ? { replyToMessageId: messageKey(email.replyTo) } : {}),
       ...(email.attachments.length ? { attachments: email.attachments } : {}),
       sentAt: email.sentAt,

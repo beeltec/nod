@@ -47,7 +47,6 @@ export interface InboundMessage {
   sentAt: Date;
   senderRole?: 'owner' | 'external';
   promptContext?: string;
-  subject?: string;
 }
 
 export interface InboundReaction {
@@ -138,7 +137,6 @@ export interface MessagingTransport {
     replyToMessageId?: string;
     replyToText?: string;
     sourceMessageId?: string;
-    subject?: string;
     attachmentFailure?: (files: { name: string; reason?: string }[]) => Promise<string | undefined>;
   }): Promise<{ id: string; ids?: string[]; approvalButtons?: true }>;
   react?(input: {

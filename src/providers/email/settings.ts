@@ -181,7 +181,7 @@ export function createEmailSetupVerifier(): ChannelSetupVerifier {
       if (!parsed.success)
         throw new ChannelSetupFailure(
           'invalid_input',
-          'Check the email mailbox, server host, port, credentials and sender policy fields.',
+          `The email setup field ${parsed.error.issues[0]?.path.join('.') || 'input'} is missing or invalid.`,
         );
       const environment = setupEnvironment(parsed.data);
       const { config, missing } = emailConfigFromEnvironment(environment);
