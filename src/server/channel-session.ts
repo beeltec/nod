@@ -16,35 +16,6 @@ const entriesSchema = z.record(
     .nullable(),
 );
 
-const initialized = new WeakMap<Pool, Promise<unknown>>();
-
-function initialize(pool: Pool) {
-  let initializing = initialized.get(pool);
-  if (!initializing) {
-    initializing = pool
-      .query(
-        `
-      CREATE TABLE IF NOT EXISTS channel_sessions(owner_id text PRIMARY KEY,revision uuid NOT NULL);
-      CREATE TABLE IF NOT EXISTS channel_session_keys(owner_id text NOT NULL REFERENCES channel_sessions(owner_id),slot text NOT NULL,ciphertext text NOT NULL,PRIMARY KEY(owner_id,slot));
-      ALTER TABLE channel_session_keys ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'whatsapp',
-        DROP CONSTRAINT IF EXISTS channel_session_keys_owner_id_fkey,
-        DROP CONSTRAINT IF EXISTS channel_session_keys_owner_provider_fkey,
-        DROP CONSTRAINT IF EXISTS channel_session_keys_pkey;
-      ALTER TABLE channel_sessions ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'whatsapp',
-        DROP CONSTRAINT IF EXISTS channel_sessions_pkey;
-      CREATE UNIQUE INDEX IF NOT EXISTS channel_sessions_provider ON channel_sessions(owner_id,provider);
-      CREATE UNIQUE INDEX IF NOT EXISTS channel_session_keys_provider ON channel_session_keys(owner_id,provider,slot);
-    `,
-      )
-      .catch((error) => {
-        initialized.delete(pool);
-        throw error;
-      });
-    initialized.set(pool, initializing);
-  }
-  return initializing;
-}
-
 export function createChannelSessionStore(options: {
   pool: Pool;
   ownerId: string;
@@ -53,6 +24,7 @@ export function createChannelSessionStore(options: {
 }): ChannelSessionStore {
   const owner = z.string().min(1).max(200).parse(options.ownerId);
   const provider = options.provider ?? 'whatsapp';
+  let initialized: Promise<unknown> | undefined;
   let key: Promise<Buffer> | undefined;
   const binding = (slot: string) => ['nod', 'channel-session', owner, provider, slot];
   function encryptionKey() {
@@ -66,7 +38,28 @@ export function createChannelSessionStore(options: {
   return {
     async open() {
       const encryption = await encryptionKey();
-      await initialize(options.pool);
+      initialized ??= transaction(async (client) => {
+        await client.query(`
+          SELECT pg_advisory_xact_lock(hashtextextended('nod-channel-sessions', 0));
+          CREATE TABLE IF NOT EXISTS channel_sessions(owner_id text NOT NULL,revision uuid NOT NULL,provider text NOT NULL DEFAULT 'whatsapp',PRIMARY KEY(owner_id,provider));
+          CREATE TABLE IF NOT EXISTS channel_session_keys(owner_id text NOT NULL,slot text NOT NULL,ciphertext text NOT NULL,provider text NOT NULL DEFAULT 'whatsapp',PRIMARY KEY(owner_id,provider,slot),FOREIGN KEY(owner_id,provider) REFERENCES channel_sessions(owner_id,provider));
+        `);
+        const current = await client.query(
+          "SELECT 1 FROM pg_attribute WHERE attrelid='channel_session_keys'::regclass AND attname='provider' AND NOT attisdropped",
+        );
+        if (!current.rowCount)
+          await client.query(`
+            ALTER TABLE channel_session_keys DROP CONSTRAINT channel_session_keys_owner_id_fkey, DROP CONSTRAINT channel_session_keys_pkey,
+              ADD COLUMN provider text NOT NULL DEFAULT 'whatsapp', ADD PRIMARY KEY(owner_id,provider,slot);
+            ALTER TABLE channel_sessions DROP CONSTRAINT channel_sessions_pkey,
+              ADD COLUMN provider text NOT NULL DEFAULT 'whatsapp', ADD PRIMARY KEY(owner_id,provider);
+            ALTER TABLE channel_session_keys ADD FOREIGN KEY(owner_id,provider) REFERENCES channel_sessions(owner_id,provider);
+          `);
+      }, options.pool).catch((error) => {
+        initialized = undefined;
+        throw error;
+      });
+      await initialized;
       const revision = randomUUID();
       await options.pool.query(
         `INSERT INTO channel_sessions(owner_id,provider,revision) VALUES($1,$2,$3)
