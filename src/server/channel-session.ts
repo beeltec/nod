@@ -7,7 +7,6 @@ import type { ChannelProvider } from '../shared/contracts.ts';
 import { openVaultValue, sealVaultValue } from './vault-crypto.ts';
 import { transaction } from './transaction.ts';
 
-const providerSchema = z.enum(['telegram', 'whatsapp', 'email']);
 const slotSchema = z.string().min(1).max(1024);
 const entriesSchema = z.record(
   slotSchema,
@@ -17,6 +16,35 @@ const entriesSchema = z.record(
     .nullable(),
 );
 
+const initialized = new WeakMap<Pool, Promise<unknown>>();
+
+function initialize(pool: Pool) {
+  let initializing = initialized.get(pool);
+  if (!initializing) {
+    initializing = pool
+      .query(
+        `
+      CREATE TABLE IF NOT EXISTS channel_sessions(owner_id text PRIMARY KEY,revision uuid NOT NULL);
+      CREATE TABLE IF NOT EXISTS channel_session_keys(owner_id text NOT NULL REFERENCES channel_sessions(owner_id),slot text NOT NULL,ciphertext text NOT NULL,PRIMARY KEY(owner_id,slot));
+      ALTER TABLE channel_session_keys ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'whatsapp',
+        DROP CONSTRAINT IF EXISTS channel_session_keys_owner_id_fkey,
+        DROP CONSTRAINT IF EXISTS channel_session_keys_owner_provider_fkey,
+        DROP CONSTRAINT IF EXISTS channel_session_keys_pkey;
+      ALTER TABLE channel_sessions ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'whatsapp',
+        DROP CONSTRAINT IF EXISTS channel_sessions_pkey;
+      CREATE UNIQUE INDEX IF NOT EXISTS channel_sessions_provider ON channel_sessions(owner_id,provider);
+      CREATE UNIQUE INDEX IF NOT EXISTS channel_session_keys_provider ON channel_session_keys(owner_id,provider,slot);
+    `,
+      )
+      .catch((error) => {
+        initialized.delete(pool);
+        throw error;
+      });
+    initialized.set(pool, initializing);
+  }
+  return initializing;
+}
+
 export function createChannelSessionStore(options: {
   pool: Pool;
   ownerId: string;
@@ -24,8 +52,7 @@ export function createChannelSessionStore(options: {
   provider?: ChannelProvider;
 }): ChannelSessionStore {
   const owner = z.string().min(1).max(200).parse(options.ownerId);
-  const provider: ChannelProvider = providerSchema.parse(options.provider ?? 'whatsapp');
-  let initialized: Promise<unknown> | undefined;
+  const provider = options.provider ?? 'whatsapp';
   let key: Promise<Buffer> | undefined;
   const binding = (slot: string) => ['nod', 'channel-session', owner, provider, slot];
   function encryptionKey() {
@@ -39,63 +66,7 @@ export function createChannelSessionStore(options: {
   return {
     async open() {
       const encryption = await encryptionKey();
-      initialized ??= transaction(async (client) => {
-        await client.query(
-          "SELECT pg_advisory_xact_lock(hashtextextended('nod-channel-sessions-migrate', 0))",
-        );
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS channel_sessions(
-            owner_id text NOT NULL,
-            provider text NOT NULL DEFAULT 'whatsapp',
-            revision uuid NOT NULL,
-            PRIMARY KEY(owner_id,provider)
-          );
-          CREATE TABLE IF NOT EXISTS channel_session_keys(
-            owner_id text NOT NULL,
-            provider text NOT NULL DEFAULT 'whatsapp',
-            slot text NOT NULL,
-            ciphertext text NOT NULL,
-            PRIMARY KEY(owner_id,provider,slot),
-            FOREIGN KEY(owner_id,provider) REFERENCES channel_sessions(owner_id,provider)
-          );
-        `);
-        const columns = await client.query<{ table_name: string }>(
-          `SELECT c.relname AS table_name FROM pg_attribute a
-           JOIN pg_class c ON c.oid=a.attrelid
-           WHERE a.attrelid IN ('channel_sessions'::regclass,'channel_session_keys'::regclass)
-             AND a.attname='provider' AND NOT a.attisdropped`,
-        );
-        if (columns.rowCount !== 2) {
-          await client.query(`
-            ALTER TABLE channel_sessions ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'whatsapp';
-            ALTER TABLE channel_session_keys ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'whatsapp';
-            DO $$
-            DECLARE constraint_row record;
-            BEGIN
-              FOR constraint_row IN
-                SELECT conname FROM pg_constraint
-                WHERE conrelid='channel_session_keys'::regclass AND contype IN ('f','p')
-              LOOP
-                EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I','channel_session_keys'::regclass,constraint_row.conname);
-              END LOOP;
-              FOR constraint_row IN
-                SELECT conname FROM pg_constraint
-                WHERE conrelid='channel_sessions'::regclass AND contype='p'
-              LOOP
-                EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I','channel_sessions'::regclass,constraint_row.conname);
-              END LOOP;
-            END $$;
-            ALTER TABLE channel_sessions ADD PRIMARY KEY(owner_id,provider);
-            ALTER TABLE channel_session_keys ADD PRIMARY KEY(owner_id,provider,slot);
-            ALTER TABLE channel_session_keys ADD CONSTRAINT channel_session_keys_owner_provider_fkey
-              FOREIGN KEY(owner_id,provider) REFERENCES channel_sessions(owner_id,provider);
-          `);
-        }
-      }, options.pool).catch((error) => {
-        initialized = undefined;
-        throw error;
-      });
-      await initialized;
+      await initialize(options.pool);
       const revision = randomUUID();
       await options.pool.query(
         `INSERT INTO channel_sessions(owner_id,provider,revision) VALUES($1,$2,$3)
