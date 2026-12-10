@@ -89,7 +89,8 @@ function setupEnvironment(input: z.infer<typeof setupInputSchema>): Record<strin
     EMAIL_IMAP_PASSWORD: input.imapPassword,
     EMAIL_IMAP_FOLDER: input.imapFolder,
     EMAIL_SMTP_SEPARATE: relay,
-    EMAIL_SMTP_HOST: input.smtpHost,
+    EMAIL_SMTP_HOST:
+      input.smtpHost || (relay ? '' : input.imapHost.trim().replace(/^imap\./i, 'smtp.')),
     EMAIL_SMTP_PORT: input.smtpPort,
     EMAIL_SMTP_SECURITY: input.smtpSecurity,
     EMAIL_SMTP_AUTH: relay ? input.smtpAuth : undefined,
@@ -111,6 +112,28 @@ function setupEnvironment(input: z.infer<typeof setupInputSchema>): Record<strin
       value === undefined || value === '' ? [] : [[name, String(value)]],
     ),
   );
+}
+
+function sameServerEndpoints(input: z.infer<typeof setupInputSchema>): SmtpEndpoint[] {
+  const { smtpPort: port, smtpSecurity: security } = input;
+  if (port !== undefined)
+    return [
+      {
+        port,
+        security:
+          security ??
+          (port === 465
+            ? 'tls'
+            : port === 25 && input.imapSecurity === 'plain'
+              ? 'plain'
+              : 'starttls'),
+      },
+    ];
+  const first = security ?? input.imapSecurity ?? 'tls';
+  return [
+    { port: first === 'tls' ? 465 : first === 'starttls' ? 587 : 25, security: first },
+    ...(first === 'tls' ? [{ port: 587, security: 'starttls' as const }] : []),
+  ];
 }
 
 async function verifyImap(config: EmailConfig) {
@@ -202,16 +225,11 @@ export function createEmailSetupVerifier(): ChannelSetupVerifier {
           }),
         ),
         (async () => {
-          if (
-            config.smtpSeparate ||
-            parsed.data.smtpPort !== undefined ||
-            parsed.data.smtpSecurity !== undefined
-          )
-            return smtpCheck({ port: config.smtpPort, security: config.smtpSecurity });
-          const tls = await smtpCheck({ port: 465, security: 'tls' });
-          return tls.check.ok || tls.authFailed
-            ? tls
-            : smtpCheck({ port: 587, security: 'starttls' });
+          const [first, fallback] = config.smtpSeparate
+            ? [{ port: config.smtpPort, security: config.smtpSecurity }]
+            : sameServerEndpoints(parsed.data);
+          const result = await smtpCheck(first!);
+          return result.check.ok || result.authFailed || !fallback ? result : smtpCheck(fallback);
         })(),
       ]);
       if (!imap.ok || !smtp.check.ok)
