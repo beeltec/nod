@@ -65,9 +65,13 @@ export function emailConfigFromEnvironment(environment: Record<string, string | 
     return fallback;
   };
   const raw = (name: string) => environment[name]?.trim() ?? '';
-  const text = (name: string, fallback = '') => {
+  const text = (name: string, max: number, fallback = '') => {
     const value = raw(name) || fallback;
-    return checked(name, value && !controlChars.test(value) ? value : null, '');
+    return checked(
+      name,
+      value && value.length <= max && !controlChars.test(value) ? value : null,
+      '',
+    );
   };
   const secret = (name: string, fallback = '') => {
     const value = environment[name] || fallback;
@@ -83,18 +87,24 @@ export function emailConfigFromEnvironment(environment: Record<string, string | 
     const value = raw(name) || String(fallback);
     return checked(name, /^\d+$/.test(value) && +value >= 1 && +value <= max ? +value : null, 0);
   };
-  const address = (name: string, fallback: string | null) =>
-    checked(name, raw(name) ? normalizeEmailAddress(raw(name)) : fallback, '');
-  const rules = (name: string) => {
+  const address = (name: string, fallback: string | null) => {
+    const value = raw(name) ? normalizeEmailAddress(raw(name)) : fallback;
+    return checked(name, value !== null && value.length <= 200 ? value : null, '');
+  };
+  const rules = (name: string, max: number) => {
     const entries = parseSenderEntries(raw(name));
-    return checked(name, entries.invalid.length ? null : entries.valid, []);
+    return checked(
+      name,
+      entries.invalid.length || entries.valid.length > max ? null : entries.valid,
+      [],
+    );
   };
 
   const mailbox = address('EMAIL_ADDRESS', null);
   const imapHost = checked('EMAIL_IMAP_HOST', emailHost(raw('EMAIL_IMAP_HOST')), '');
   const imapSecurity = choice('EMAIL_IMAP_SECURITY', emailSecurityModes, 'tls');
   const imapPort = integer('EMAIL_IMAP_PORT', imapSecurity === 'tls' ? 993 : 143, 65535);
-  const imapUser = text('EMAIL_IMAP_USER');
+  const imapUser = text('EMAIL_IMAP_USER', 320);
   const imapPassword = secret('EMAIL_IMAP_PASSWORD');
   const smtpSeparate = flag('EMAIL_SMTP_SEPARATE', false);
   const smtpHost = checked(
@@ -116,6 +126,7 @@ export function emailConfigFromEnvironment(environment: Record<string, string | 
     'EMAIL_OWNER_ADDRESSES',
     owners.invalid.length ||
       !owners.valid.length ||
+      owners.valid.length > 50 ||
       owners.valid.some(
         (entry) => entry.kind === 'domain' || entry.rule === mailbox || entry.rule === fromAddress,
       )
@@ -131,7 +142,7 @@ export function emailConfigFromEnvironment(environment: Record<string, string | 
     imapSecurity,
     imapUser,
     imapPassword,
-    imapFolder: text('EMAIL_IMAP_FOLDER', 'INBOX'),
+    imapFolder: text('EMAIL_IMAP_FOLDER', 255, 'INBOX'),
     smtpSeparate,
     smtpHost,
     smtpPort,
@@ -139,23 +150,25 @@ export function emailConfigFromEnvironment(environment: Record<string, string | 
     smtpAuth,
     ...(smtpAuth
       ? {
-          smtpUser: text('EMAIL_SMTP_USER', smtpSeparate ? '' : imapUser),
+          smtpUser: text('EMAIL_SMTP_USER', 320, smtpSeparate ? '' : imapUser),
           smtpPassword: secret('EMAIL_SMTP_PASSWORD', smtpSeparate ? '' : imapPassword),
         }
       : {}),
-    fromName: text('EMAIL_FROM_NAME', 'Nod'),
+    fromName: text('EMAIL_FROM_NAME', 200, 'Nod'),
     fromAddress,
     ...(replyTo ? { replyTo } : {}),
     maxOutboundMb: integer('EMAIL_MAX_OUTBOUND_MB', 20, 100),
     ownerEmails,
     senderMode: choice('EMAIL_SENDER_MODE', emailSenderModes, 'allowlist'),
-    allowlist: rules('EMAIL_ALLOWLIST').map((entry) => entry.rule),
-    denylist: rules('EMAIL_DENYLIST').map((entry) => entry.rule),
+    allowlist: rules('EMAIL_ALLOWLIST', 200).map((entry) => entry.rule),
+    denylist: rules('EMAIL_DENYLIST', 200).map((entry) => entry.rule),
     ...(trustedAuthservId
       ? {
           trustedAuthservId: checked(
             'EMAIL_TRUSTED_AUTHSERV_ID',
-            /[\s;\u0000-\u001f\u007f]/.test(trustedAuthservId) ? null : trustedAuthservId,
+            trustedAuthservId.length > 255 || /[\s;\u0000-\u001f\u007f]/.test(trustedAuthservId)
+              ? null
+              : trustedAuthservId,
             '',
           ),
         }
@@ -171,7 +184,7 @@ export function emailConfigError(missing: string[]): string {
   return missing
     .map((name) =>
       name === 'EMAIL_OWNER_ADDRESSES'
-        ? 'EMAIL_OWNER_ADDRESSES must list exact email addresses that differ from the mailbox and From address.'
+        ? 'EMAIL_OWNER_ADDRESSES must list 1 to 50 exact email addresses that differ from the mailbox and From address.'
         : `${name} is missing or invalid.`,
     )
     .join(' ');
