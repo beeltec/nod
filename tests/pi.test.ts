@@ -3051,13 +3051,13 @@ test('a turn posts its opening line and final reply, shows the lines between as 
         prompt: async (text) => {
           for (const words of [
             'Reading the synthetic comments.',
-            ...(/quietly|directly/.test(text) ? [''] : []),
+            ...(/steers (?:quietly|directly)/.test(text) ? [''] : []),
             'Found three synthetic threads.\nAll of them mention pricing.',
           ]) {
             input.onEvent({ type: 'message_start' });
             if (words) input.onEvent({ type: 'text_delta', text: words });
             input.onEvent({ type: 'message_end', status: 'succeeded' });
-            if (!words && /directly/.test(text))
+            if (!words && /steers directly/.test(text))
               await input.tools
                 .find((item) => item.name === 'send_message')!
                 .execute({ text: 'There are three.' });
@@ -14820,7 +14820,7 @@ test('invalid tool calls stop before another model request and a valid repair re
             assert.match(
               error.message,
               toolName === 'skills'
-                ? /expected one of \["list","read","save","patch"\]/
+                ? /expected one of \["list","read","save","patch","add"\]/
                 : toolName === 'sign_in'
                   ? /kind: expected "otp"/
                   : /\/doneWhen:/,
@@ -15328,7 +15328,7 @@ test('outgoing tool schemas replace const with single-value enum and infer missi
   }
   assert.deepEqual(allTools.get('skills')!.parameters.properties.action, {
     type: 'string',
-    enum: ['list', 'read', 'save', 'patch'],
+    enum: ['list', 'read', 'save', 'patch', 'add'],
   });
   assert.deepEqual(
     allTools.get('send_message')!.parameters.properties.presentation.oneOf[0].properties.version,

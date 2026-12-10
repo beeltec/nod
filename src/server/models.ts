@@ -130,7 +130,7 @@ export interface WorkOrigin {
 const workNames = {
   task: 'This task',
   schedule: 'This schedule',
-  lane: { schedule: 'Schedules', background: 'Work Nod starts on its own' },
+  lane: 'Schedules and work Nod starts on its own',
 } as const;
 
 export function endpointAddress(address: string) {
@@ -840,7 +840,8 @@ export function createModelService(options: {
         ? workNames[work.follows]
         : kind === 'chat'
           ? 'This work'
-          : workNames.lane[kind];
+          : workNames.lane;
+    const verb = name === workNames.lane ? 'use' : 'uses';
     const place =
       work.follows === 'task' || work.follows === 'schedule'
         ? 'choose another model for it in Scheduled'
@@ -848,11 +849,11 @@ export function createModelService(options: {
     if (row && row.status !== 'connected') {
       const reason = attention(row).message;
       return new ConnectionError(
-        `${name} uses a model on a connection that needs attention. ${reason}`,
+        `${name} ${verb} a model on a connection that needs attention. ${reason}`,
       );
     }
     return new ConnectionError(
-      `${name} uses ${row ? `${row.provider} / ` : ''}${work.selection.modelId}, which is no longer available. Reload its models or ${place}.`,
+      `${name} ${verb} ${row ? `${row.provider} / ` : ''}${work.selection.modelId}, which is no longer available. Reload its models or ${place}.`,
     );
   }
   async function read(id: string) {
@@ -1492,7 +1493,7 @@ export function createModelService(options: {
         capture?.({
           event: 'setting_changed',
           properties: {
-            setting: lane === 'schedule' ? 'model_route_schedule' : 'model_route_background',
+            setting: 'model_route_schedule',
             actor,
             state: routeState(route),
           },
@@ -1867,7 +1868,7 @@ export function createModelService(options: {
         });
         routes.put('/api/models/routes', async (request) => {
           const input = z
-            .object({ lane: z.enum(['schedule', 'background']), route: modelRouteInput })
+            .object({ lane: z.literal('schedule'), route: modelRouteInput })
             .strict()
             .parse(request.body);
           await service.setRoute(input.lane, input.route);

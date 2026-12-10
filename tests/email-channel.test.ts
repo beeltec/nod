@@ -79,6 +79,7 @@ async function createChannelTestTables(pool: pg.Pool, ownerId: string) {
       session_id uuid GENERATED ALWAYS AS (thread_id) STORED,
       message_id uuid,
       parent_turn_id uuid,
+      bot_id uuid,
       source text NOT NULL DEFAULT 'user',
       source_id text UNIQUE,
       prompt text NOT NULL DEFAULT '',
@@ -111,6 +112,7 @@ async function createChannelTestTables(pool: pg.Pool, ownerId: string) {
       reply_to_message_id uuid,
       delivered_channel text,
       hidden_at timestamptz,
+      bot_id uuid,
       created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE TABLE artifacts(

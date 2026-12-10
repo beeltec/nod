@@ -114,4 +114,5 @@ These results don't establish a general quality or safety gain. The booking, bud
 - [Agent runtime](/how-it-works/agent-runtime/)
 - [Architecture](/how-it-works/architecture/)
 - [How memory works](/how-it-works/memory/)
+- [Skills in Settings](/use/skills/)
 - [Capability evals](/contribute/evals/)

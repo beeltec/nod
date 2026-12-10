@@ -165,7 +165,11 @@ const systemAwake =
 const computerOverlay = createComputerOverlay({
   onStop: () => {
     void computerHelper.cancel();
-    void engineRequest('/api/thread/stop', { method: 'POST' }).catch(() => {});
+    void engineRequest('/api/thread/stop', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ all: true }),
+    }).catch(() => {});
   },
   focusSelf: () => showEngine(),
 });
@@ -1042,8 +1046,8 @@ function synchronizeNotifications() {
     const stop = watchAssistantMessages({
       request: (path, options) => engineRequest(path, options),
       onState: (state) => badge.update(state),
-      onMessage: (message, threadId) =>
-        void notifyAssistantMessage(message, threadId).catch(() => {}),
+      onMessage: (message, threadId, bot) =>
+        void notifyAssistantMessage(message, threadId, bot).catch(() => {}),
     });
     stopNotifications = (options) => {
       stop();
@@ -1053,7 +1057,7 @@ function synchronizeNotifications() {
   }
 }
 
-async function notifyAssistantMessage(message, threadId) {
+async function notifyAssistantMessage(message, threadId, bot) {
   if (!preferences.notifications || !Notification.isSupported() || quitting) return;
   if ([...engineWindows].some((window) => !window.isDestroyed() && window.isFocused())) return;
   const sourceEngine = remoteConnection || engine;
@@ -1069,7 +1073,7 @@ async function notifyAssistantMessage(message, threadId) {
     return;
   const notification = new Notification({
     silent: !preferences.notificationSound,
-    title: 'Nod',
+    title: bot?.name ?? 'Nod',
     icon: notificationIcon,
     body: assistantNotificationPreview(message, knownSecrets),
   });
@@ -1087,7 +1091,9 @@ async function notifyAssistantMessage(message, threadId) {
       if (quitting || window.isDestroyed() || status.phase !== 'ready') return;
       window.webContents.send(
         'nod:focus-message',
-        (remoteConnection || engine) === sourceEngine ? { threadId, messageId: message.id } : null,
+        (remoteConnection || engine) === sourceEngine
+          ? { threadId, messageId: message.id, ...(bot ? { botId: bot.id } : {}) }
+          : null,
       );
     };
     if (window.webContents.isLoadingMainFrame()) window.webContents.once('did-finish-load', focus);

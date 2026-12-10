@@ -41,7 +41,7 @@ A schedule forecast cannot use a run if a successful model request has no known 
 
 Older cache writes without a saved duration use the standard cache-write rate. The usage record combines text and audio tokens, which have different input rates. Native audio forecasts therefore need matching recorded rates. The original amounts are available in Usage and schedule history.
 
-To spend less on work you don't watch, choose a lighter model for schedules or for work Nod starts on its own. See [Models for each kind of work](/connect/models/#models-for-each-kind-of-work).
+To spend less on work you don't watch, choose a lighter model for schedules and work Nod starts on its own. See [Models for each kind of work](/connect/models/#models-for-each-kind-of-work).
 
 ## How each model is priced
 

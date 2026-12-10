@@ -2044,6 +2044,7 @@ describe('account routes', () => {
       traces: false,
       teamBotsNotified: false,
       teamBotsDismissed: false,
+      botsIntroSeen: false,
     };
     let usageRevision = 0;
     const calls = { writes: 0, started: 0 };
@@ -2075,6 +2076,7 @@ describe('account routes', () => {
           traces: input.traces ?? saved.traces,
           teamBotsNotified: input.teamBotsNotified ?? saved.teamBotsNotified,
           teamBotsDismissed: input.teamBotsDismissed ?? saved.teamBotsDismissed,
+          botsIntroSeen: input.botsIntroSeen ?? saved.botsIntroSeen,
         };
         return {
           ...record,
@@ -5272,7 +5274,7 @@ describe('model connections', { skip: !process.env.TEST_DATABASE_URL }, () => {
     assert.equal((await owner.resolve()).definition.choice.images, false);
   });
 
-  test('work models follow own choices and lanes while checks keep the owner model', async (t) => {
+  test('work models follow own choices and the schedules lane while checks keep the owner model', async (t) => {
     const f = await fixture(t);
     const { createPiModelBackend } = await import('../src/providers/pi/models.ts');
     let listed = ['gpt-6.1-sol', 'gpt-6-luna', 'gpt-audio-1.5'];
@@ -5294,12 +5296,10 @@ describe('model connections', { skip: !process.env.TEST_DATABASE_URL }, () => {
     for (const kind of ['chat', 'schedule', 'background'] as const)
       assert.deepEqual(owner.workModel({ kind }), { selection: main, follows: 'chat' });
 
-    assert.equal((await route('background', 'light')).statusCode, 200);
-    assert.deepEqual(owner.workModel({ kind: 'background' }), {
-      selection: light,
-      follows: 'light',
-    });
-    assert.deepEqual(owner.workModel({ kind: 'schedule' }).selection, main);
+    assert.equal((await route('background', 'light')).statusCode, 400);
+    assert.equal((await route('schedule', 'light')).statusCode, 200);
+    for (const kind of ['schedule', 'background'] as const)
+      assert.deepEqual(owner.workModel({ kind }), { selection: light, follows: 'light' });
     assert.equal((await owner.resolve()).definition.choice.id, 'gpt-6.1-sol');
     assert.equal(
       (await owner.resolve(false, owner.workModel({ kind: 'background' }).selection)).definition
@@ -5330,52 +5330,76 @@ describe('model connections', { skip: !process.env.TEST_DATABASE_URL }, () => {
       'heavy',
     ])
       assert.equal((await route('schedule', invalid)).statusCode, 400, JSON.stringify(invalid));
-    assert.deepEqual(owner.view().routes, { background: 'light' });
+    assert.deepEqual(owner.view().routes, { schedule: 'light' });
 
     assert.equal((await route('schedule', light)).statusCode, 200);
-    assert.deepEqual(owner.workModel({ kind: 'schedule' }), { selection: light, follows: 'lane' });
+    for (const kind of ['schedule', 'background'] as const)
+      assert.deepEqual(owner.workModel({ kind }), { selection: light, follows: 'lane' });
 
     listed = ['gpt-6.1-sol'];
     await owner.refreshCatalog(connectionId);
     assert.equal(owner.view().light, null);
-    assert.deepEqual(owner.workModel({ kind: 'background' }), { selection: main, follows: 'chat' });
+    assert.throws(() => owner.workModel({ kind: 'background' }), /gpt-6-luna/);
     assert.throws(() => owner.workModel({ kind: 'schedule' }), /gpt-6-luna/);
     assert.throws(() => owner.workModel({ kind: 'chat', task: light }), /gpt-6-luna/);
-    assert.equal(await owner.automaticRequestsAllowed({ kind: 'background' }, true), true);
+    assert.equal(await owner.automaticRequestsAllowed({ kind: 'background' }, false), false);
     listed = ['gpt-6.1-sol', 'gpt-6-luna'];
     await owner.refreshCatalog(connectionId);
 
-    await f.database.query('UPDATE model_settings SET routes=$2 WHERE owner_id=$1', [
-      'fixture-work-model-owner',
-      JSON.stringify({ background: 'light', schedule: { ...main, effort: 'off' } }),
-    ]);
-    const restarted = await f.create('fixture-work-model-owner', backend);
-    assert.deepEqual(restarted.workModel({ kind: 'schedule' }).selection, {
+    await f.database.query(
+      `INSERT INTO model_settings(owner_id,routes) VALUES('foreign-work-model-owner','{"background":"light"}')`,
+    );
+    const saved = async (routes: Record<string, unknown>) => {
+      await f.database.query('UPDATE model_settings SET routes=$2 WHERE owner_id=$1', [
+        'fixture-work-model-owner',
+        JSON.stringify(routes),
+      ]);
+      return f.create('fixture-work-model-owner', backend);
+    };
+    const kept = await saved({ background: 'light', schedule: { ...main, effort: 'off' } });
+    assert.deepEqual(kept.view().routes, { schedule: { ...main, effort: 'off' } });
+    assert.deepEqual(kept.workModel({ kind: 'background' }).selection, {
       ...main,
       effort: 'medium',
     });
+    for (const unset of [{}, { schedule: null }]) {
+      const carried = await saved({ ...unset, background: 'light' });
+      assert.deepEqual(carried.view().routes, { schedule: 'light' });
+      assert.deepEqual(carried.workModel({ kind: 'background' }).selection, light);
+    }
+    assert.deepEqual((await saved({ background: null })).view().routes, {});
+    assert.deepEqual(
+      (
+        await f.database.query<{ routes: unknown }>(
+          "SELECT routes FROM model_settings WHERE owner_id='foreign-work-model-owner'",
+        )
+      ).rows[0]?.routes,
+      { background: 'light' },
+    );
 
     const second = await owner.addKey('openai', 'fixture-work-model-second');
     assert.equal((await route('schedule', { ...main, connectionId: second })).statusCode, 200);
     await owner.remove(second);
-    assert.deepEqual(owner.view().routes, { background: 'light' });
+    assert.deepEqual(owner.view().routes, {});
     assert.deepEqual(
       owner.workModel({ kind: 'schedule', schedule: { ...main, connectionId: second } }),
       { selection: main, follows: 'chat' },
     );
 
-    assert.equal((await route('background', null)).statusCode, 200);
-    assert.deepEqual(owner.view().routes, { background: null });
+    assert.equal((await route('schedule', 'light')).statusCode, 200);
+    assert.equal((await route('schedule', null)).statusCode, 200);
+    assert.deepEqual(owner.view().routes, { schedule: null });
     assert.deepEqual(owner.workModel({ kind: 'background' }).selection, main);
     const routeEvents = events
       .filter(({ event }) => event === 'setting_changed')
       .map(({ properties }) => properties)
       .filter((properties) => String(properties?.setting).startsWith('model_route'));
     assert.deepEqual(routeEvents, [
-      { setting: 'model_route_background', actor: 'owner', state: 'light' },
+      { setting: 'model_route_schedule', actor: 'owner', state: 'light' },
       { setting: 'model_route_schedule', actor: 'owner', state: 'configured' },
       { setting: 'model_route_schedule', actor: 'owner', state: 'configured' },
-      { setting: 'model_route_background', actor: 'owner', state: 'default' },
+      { setting: 'model_route_schedule', actor: 'owner', state: 'light' },
+      { setting: 'model_route_schedule', actor: 'owner', state: 'default' },
     ]);
     assert.doesNotMatch(JSON.stringify(routeEvents), /gpt-|[0-9a-f]{8}-/);
   });
@@ -5544,7 +5568,7 @@ describe('model connections', { skip: !process.env.TEST_DATABASE_URL }, () => {
     assert.equal(owner.unpricedPreparationModel(), unpriced.choice.name);
     assert.equal(owner.view().unpricedPreparationModel, unpriced.choice.name);
     const priced = original.find((definition) => definition.choice.id === 'gpt-6-luna')!;
-    await owner.setRoute('background', {
+    await owner.setRoute('schedule', {
       connectionId,
       modelId: priced.choice.id,
       effort: priced.choice.efforts[0]!,
@@ -8869,6 +8893,26 @@ describe('persisted setting analytics privacy', { skip: !process.env.TEST_DATABA
     await ledger.setLimits({ monthlyUsd: null });
     await accounts.update(f.owner, { onboardingCompleted: true });
     assert.equal((await ledger.limits()).limit, null);
+  });
+
+  test('the bots intro waits only for owners who finished setup before it existed', async (t) => {
+    const { createAccountStore } = await import('../src/server/account-store.ts');
+    const f = await fixture(t);
+    const accounts = createAccountStore(f.database);
+    await accounts.initialize();
+    const existing = `${f.owner}-existing`;
+    await f.database.query(
+      'INSERT INTO account_settings (owner_id,onboarding_completed) VALUES ($1,true)',
+      [existing],
+    );
+    assert.equal((await accounts.read(existing)).botsIntroSeen, false);
+    await accounts.update(existing, { onboardingCompleted: true });
+    assert.equal((await accounts.read(existing)).botsIntroSeen, false);
+    await accounts.update(existing, { botsIntroSeen: true });
+    assert.equal((await accounts.read(existing)).botsIntroSeen, true);
+    assert.equal((await accounts.read(f.owner)).botsIntroSeen, false);
+    await accounts.update(f.owner, { onboardingCompleted: true });
+    assert.equal((await accounts.read(f.owner)).botsIntroSeen, true);
   });
 
   test('account changes follow saved values and do not cross queued opt-out or failed writes', async (t) => {

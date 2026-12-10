@@ -40,6 +40,7 @@ import {
   openAIRegions,
   usesServerAddress,
   canReuseWorkCost,
+  sumWorkUsage,
   repriceUsd,
   routeModel,
 } from '../../shared/models';
@@ -472,7 +473,13 @@ function ModelSentences() {
         <ModelPicker
           appearance="statement"
           manageConnections={false}
-          target={laneTarget(data, kind, usage.data?.lanes[kind])}
+          target={laneTarget(
+            data,
+            kind,
+            usage.data
+              ? sumWorkUsage(usage.data.lanes.schedule, usage.data.lanes.background)
+              : undefined,
+          )}
           label={
             light
               ? 'the light model'
@@ -551,8 +558,7 @@ function ModelSentences() {
             .
           </p>
         )}
-        <p>Schedules use {lane('schedule')}.</p>
-        <p>Work Nod starts on its own uses {lane('background')}.</p>
+        <p>Schedules and work Nod starts on its own use {lane('schedule')}.</p>
         {ownSchedules.map((schedule) => (
           <p key={schedule.id}>
             {schedule.title} uses{' '}
