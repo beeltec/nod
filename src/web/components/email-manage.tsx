@@ -242,25 +242,23 @@ export function EmailManage({
                 </span>
               )}
             </div>
-            {!setup.managed && (
-              <Button
-                ref={returnTo === 'senders' ? focusOnMount : undefined}
-                variant="outline"
-                size="sm"
-                disabled={busy || !ready}
-                onClick={() => {
-                  setPolicy({
-                    ownerEmails: email.ownerEmails,
-                    senderMode: email.senderMode,
-                    allowlist: email.allowlist,
-                    denylist: email.denylist,
-                  });
-                  show('senders');
-                }}
-              >
-                Edit senders
-              </Button>
-            )}
+            <Button
+              ref={returnTo === 'senders' ? focusOnMount : undefined}
+              variant="outline"
+              size="sm"
+              disabled={busy || !ready}
+              onClick={() => {
+                setPolicy({
+                  ownerEmails: email.ownerEmails,
+                  senderMode: email.senderMode,
+                  allowlist: email.allowlist,
+                  denylist: email.denylist,
+                });
+                show('senders');
+              }}
+            >
+              Edit senders
+            </Button>
           </div>
 
           <div className="email-overview-row">
@@ -283,25 +281,17 @@ export function EmailManage({
                 </span>
               )}
             </div>
-            {!setup.managed && (
-              <Button
-                ref={returnTo === 'servers' ? focusOnMount : undefined}
-                variant="outline"
-                size="sm"
-                disabled={busy || !ready}
-                onClick={() => show('servers')}
-              >
-                Mail servers
-              </Button>
-            )}
+            <Button
+              ref={returnTo === 'servers' ? focusOnMount : undefined}
+              variant="outline"
+              size="sm"
+              disabled={busy || !ready}
+              onClick={() => show('servers')}
+            >
+              Mail servers
+            </Button>
           </div>
         </div>
-      )}
-
-      {setup.managed && (
-        <p className="email-managed-note">
-          Email is managed by your server environment. Update its settings there and restart Nod.
-        </p>
       )}
 
       <div className="email-activity-strip">
@@ -313,26 +303,22 @@ export function EmailManage({
           </span>
         )}
         {diagnostics?.uidplusUnsupported && (
-          <span>IMAP server lacks UIDPLUS; using header fallback for reply matching.</span>
+          <span>IMAP server lacks UIDPLUS; handled emails are marked deleted, not removed.</span>
         )}
       </div>
 
       <div className="email-overview-footer">
-        {!setup.managed ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="email-disconnect-btn"
-            data-channel-disconnect
-            disabled={busy}
-            onClick={onDisconnect}
-          >
-            <Unlink size={14} aria-hidden="true" />
-            Disconnect
-          </Button>
-        ) : (
-          <span />
-        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          className="email-disconnect-btn"
+          data-channel-disconnect
+          disabled={busy}
+          onClick={onDisconnect}
+        >
+          <Unlink size={14} aria-hidden="true" />
+          Disconnect
+        </Button>
         <Button variant="outline" size="sm" disabled={busy} onClick={onReconnect}>
           <RefreshCw size={14} className={busy ? 'spin' : undefined} aria-hidden="true" />
           Reconnect

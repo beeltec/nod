@@ -570,7 +570,7 @@ export function EmailServerForm({
           </section>
         )}
 
-        {(busy || checks) && (
+        {(busy || checks) && !formError && (
           <div className="email-check-strip" aria-live="polite">
             <CheckRow label="Inbound (IMAP)" server={draft.imap} busy={busy} check={checks?.imap} />
             <CheckRow
