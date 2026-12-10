@@ -228,7 +228,7 @@ import {
   workOrigin,
   type TurnRef,
 } from './thread.ts';
-import type { VaultActivityReason } from '../shared/contracts.ts';
+import type { ChannelProvider, VaultActivityReason } from '../shared/contracts.ts';
 import { createTriage, getPreferences } from './triage.ts';
 import { createTasks } from './tasks.ts';
 import { createActivity, createActivityLine } from './activity.ts';
@@ -430,35 +430,28 @@ function lazyPiMemoryCurator(
 }
 
 function lazyChannelSetupVerifier(): ChannelSetupVerifier {
-  let chatSdk: Promise<ChannelSetupVerifier> | undefined;
-  let email: Promise<ChannelSetupVerifier> | undefined;
-  const loadChatSdk = () =>
-    (chatSdk ??= import('../providers/chat-sdk/settings.ts')
-      .then((m) => m.createChatSdkSetupVerifier())
-      .catch((error) => {
-        chatSdk = undefined;
+  const lazy = (create: () => Promise<ChannelSetupVerifier>) => {
+    let instance: Promise<ChannelSetupVerifier> | undefined;
+    return () =>
+      (instance ??= create().catch((error) => {
+        instance = undefined;
         throw error;
       }));
-  const loadEmail = () =>
-    (email ??= import('../providers/email/settings.ts')
-      .then((m) => m.createEmailSetupVerifier())
-      .catch((error) => {
-        email = undefined;
-        throw error;
-      }));
+  };
+  const chatSdk = lazy(() =>
+    import('../providers/chat-sdk/settings.ts').then((m) => m.createChatSdkSetupVerifier()),
+  );
+  const email = lazy(() =>
+    import('../providers/email/settings.ts').then((m) => m.createEmailSetupVerifier()),
+  );
+  const load = (provider: ChannelProvider) => (provider === 'email' ? email() : chatSdk());
   return {
     verify: (provider, input) =>
-      (provider === 'email' ? loadEmail() : loadChatSdk()).then((verifier) =>
-        verifier.verify(provider, input),
-      ),
+      load(provider).then((verifier) => verifier.verify(provider, input)),
     register: (provider, configuration) =>
-      provider === 'email'
-        ? Promise.resolve()
-        : loadChatSdk().then((verifier) => verifier.register?.(provider, configuration)),
+      load(provider).then((verifier) => verifier.register?.(provider, configuration)),
     unregister: (provider, environment) =>
-      provider === 'email'
-        ? Promise.resolve()
-        : loadChatSdk().then((verifier) => verifier.unregister?.(provider, environment)),
+      load(provider).then((verifier) => verifier.unregister?.(provider, environment)),
   };
 }
 
@@ -837,47 +830,40 @@ export function createDefaultAdapters(
         const emailEnabled = configured.EMAIL_ENABLED === 'true';
         const { createChatSdkTransport } = await import('../providers/chat-sdk/index.ts');
         if (!linkedWhatsApp && !emailEnabled) return createChatSdkTransport(pool, configured);
-        const [{ combineMessagingTransports }, whatsAppModule, emailModule] = await Promise.all([
+        const [{ combineMessagingTransports }, whatsApp, email] = await Promise.all([
           import('../providers/chat-sdk/combined.ts'),
-          linkedWhatsApp ? import('../providers/chat-sdk/whatsapp.ts') : Promise.resolve(undefined),
-          emailEnabled ? import('../providers/email/index.ts') : Promise.resolve(undefined),
+          linkedWhatsApp ? import('../providers/chat-sdk/whatsapp.ts') : undefined,
+          emailEnabled ? import('../providers/email/index.ts') : undefined,
         ]);
-        const transports: MessagingTransport[] = [
+        const store = (provider: ChannelProvider) =>
+          createChannelSessionStore({ pool, ownerId, keyStore, provider });
+        const dropped = (provider: ChannelProvider) => (drop: object) =>
+          logFailure('channel_message_dropped', null, { provider, ...drop });
+        return combineMessagingTransports(
           createChatSdkTransport(
             pool,
-            linkedWhatsApp ? { ...configured, WHATSAPP_ENABLED: 'false' } : configured,
+            whatsApp ? { ...configured, WHATSAPP_ENABLED: 'false' } : configured,
           ),
-          ...(whatsAppModule
+          ...(whatsApp
             ? [
-                whatsAppModule.createWhatsAppLinkedTransport({
+                whatsApp.createWhatsAppLinkedTransport({
                   allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
                   allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
-                  store: createChannelSessionStore({
-                    pool,
-                    ownerId,
-                    keyStore,
-                    provider: 'whatsapp',
-                  }),
-                  onDrop: (drop) =>
-                    logFailure('channel_message_dropped', null, {
-                      provider: 'whatsapp',
-                      ...drop,
-                    }),
+                  store: store('whatsapp'),
+                  onDrop: dropped('whatsapp'),
                 }),
               ]
             : []),
-          ...(emailModule
+          ...(email
             ? [
-                emailModule.createEmailTransport({
+                email.createEmailTransport({
                   environment: configured,
-                  store: createChannelSessionStore({ pool, ownerId, keyStore, provider: 'email' }),
-                  onDrop: (drop) =>
-                    logFailure('channel_message_dropped', null, { provider: 'email', ...drop }),
+                  store: store('email'),
+                  onDrop: dropped('email'),
                 }),
               ]
             : []),
-        ];
-        return combineMessagingTransports(...transports);
+        );
       },
     },
     linkPreviews: createPublicLinkPreviewProvider(),
