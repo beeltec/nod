@@ -976,8 +976,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         );
         return discarded.rowCount ? 'committed' : 'duplicate';
       }
-      const interruptedAfterLookup = interrupted();
-      if (interruptedAfterLookup) return interruptedAfterLookup;
+      assertActive();
       const reply = (compose: Parameters<typeof replyWithoutTurn>[2]) =>
         transaction(
           async (client) =>
@@ -1020,8 +1019,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           text = [text, media.text].filter(Boolean).join('\n\n');
           if (text.length > 100_000) throw new ChannelMediaFailure('text_too_long');
         } catch (error) {
-          const interruptedMedia = interrupted();
-          if (interruptedMedia) return interruptedMedia;
+          assertActive();
           if (error instanceof ChannelMediaFailure && error.cause)
             logFailure('channel_attachment_unavailable', error.cause);
           const reason = error instanceof ChannelMediaFailure ? error.reason : 'unavailable';
