@@ -128,11 +128,13 @@ export function EmailChipInput({
           aria-describedby={describedBy.join(' ') || undefined}
           aria-invalid={feedback?.error || undefined}
           onChange={(event) => {
+            if (/[,;\n]/.test(event.target.value)) return commit(event.target.value);
             setDraft(event.target.value);
             setFeedback(null);
           }}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter' && event.key !== ',' && event.key !== ';') return;
+            if (event.key === 'Backspace' && !draft && entries.length) remove(entries.at(-1)!);
+            if (event.key !== 'Enter') return;
             event.preventDefault();
             if (draft.trim()) commit(draft);
           }}

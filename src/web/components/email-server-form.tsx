@@ -175,8 +175,11 @@ export function EmailServerForm({
     allowlist: [],
     denylist: [],
   }));
-  const update = (patch: Partial<typeof draft>) =>
+  const [formError, setFormError] = useState('');
+  const update = (patch: Partial<typeof draft>) => {
+    setFormError('');
     setDraft((current) => ({ ...current, ...patch }));
+  };
 
   const keepImapPassword = Boolean(
     initial &&
@@ -202,14 +205,25 @@ export function EmailServerForm({
   const ruleCount = policy[policy.senderMode].length;
 
   function togglePolicy(open: boolean) {
-    if (open) {
-      const owner = normalizeEmailAddress(primaryOwner);
+    const owner = normalizeEmailAddress(primaryOwner);
+    if (!open) setPrimaryOwner(policy.ownerEmails[0] ?? '');
+    else if (owner || !primaryOwner.trim()) {
       const rest = policy.ownerEmails.slice(1).filter((item) => item !== owner);
       setPolicy({ ...policy, ownerEmails: owner ? [owner, ...rest] : rest });
-    } else {
-      setPrimaryOwner(policy.ownerEmails[0] ?? '');
     }
     setPolicyOpen(open);
+  }
+
+  function problem(ownerEmails: string[]) {
+    const port = (value: string) => /^\d{1,5}$/.test(value) && +value >= 1 && +value <= 65535;
+    const mb = Number(draft.maxOutboundMb.trim());
+    if (!port(draft.imap.port.trim())) return 'IMAP port must be between 1 and 65535.';
+    if (!port(draft.smtp.port.trim())) return 'SMTP port must be between 1 and 65535.';
+    if (!Number.isInteger(mb) || mb < 1 || mb > 100)
+      return 'Max outbound email size must be between 1 and 100 MB.';
+    if (!normalizeEmailAddress(ownerEmails[0] ?? ''))
+      return 'Add at least one valid email address for yourself.';
+    return '';
   }
 
   function submit(event: React.FormEvent) {
@@ -221,17 +235,16 @@ export function EmailServerForm({
         ? policy.ownerEmails
         : [primaryOwner.trim(), ...policy.ownerEmails.slice(1)],
     };
+    const message = problem(senders.ownerEmails);
+    setFormError(message);
+    if (message) return;
     onSubmit({
       address,
       imapHost: draft.imap.host.trim(),
       imapPort: Number(draft.imap.port),
       imapSecurity: draft.imap.security,
       imapUser: draft.imapUser.trim(),
-      ...(draft.imapPassword
-        ? { imapPassword: draft.imapPassword }
-        : keepImapPassword
-          ? { keepSavedImapPassword: true }
-          : {}),
+      ...(draft.imapPassword && { imapPassword: draft.imapPassword }),
       imapFolder: draft.imapFolder.trim() || 'INBOX',
       smtpSeparate: draft.smtpSeparate,
       smtpPort: Number(draft.smtp.port),
@@ -241,11 +254,7 @@ export function EmailServerForm({
         smtpAuth: draft.smtpAuth,
         ...(draft.smtpAuth && {
           smtpUser: draft.smtpUser.trim(),
-          ...(draft.smtpPassword
-            ? { smtpPassword: draft.smtpPassword }
-            : keepSmtpPassword
-              ? { keepSavedSmtpPassword: true }
-              : {}),
+          ...(draft.smtpPassword && { smtpPassword: draft.smtpPassword }),
         }),
         ...(fromAddress && { fromAddress }),
         ...(showReplyTo && draft.replyToCustom && { replyTo: draft.replyTo.trim() }),
@@ -573,7 +582,7 @@ export function EmailServerForm({
           </div>
         )}
 
-        {error && !legDetail && <Notice>{error}</Notice>}
+        {(formError || (error && !legDetail)) && <Notice>{formError || error}</Notice>}
 
         <div className="channel-wizard-actions">
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>

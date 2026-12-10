@@ -141,7 +141,7 @@ export function EmailSenderPolicyEditor({
         </label>
         <Input
           id={testerId}
-          type="email"
+          inputMode="email"
           spellCheck={false}
           placeholder="Check how Nod treats an address, e.g. billing@acme.com"
           value={testAddress}

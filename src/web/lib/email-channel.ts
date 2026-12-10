@@ -22,7 +22,6 @@ export interface EmailChannelInput extends EmailSenderPolicyDraft {
   imapSecurity: EmailSecurityMode;
   imapUser: string;
   imapPassword?: string;
-  keepSavedImapPassword?: boolean;
   imapFolder: string;
   smtpSeparate: boolean;
   smtpHost?: string;
@@ -31,7 +30,6 @@ export interface EmailChannelInput extends EmailSenderPolicyDraft {
   smtpAuth?: boolean;
   smtpUser?: string;
   smtpPassword?: string;
-  keepSavedSmtpPassword?: boolean;
   fromName?: string;
   fromAddress?: string;
   replyTo?: string;
