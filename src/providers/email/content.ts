@@ -33,9 +33,17 @@ const attributionStart = /^\s*(?:On|Am|Le|El|Il)\s/i;
 const attributionEnd =
   /(?:wrote|schrieb(?:\s[^:]*)?|a\s+[eé]crit|escribi[oó]|ha\s+scritto)\s*:\s*$/i;
 const quoted = /^\s*>/;
-const quoteHint = /blockquote|gmail_quote|divrplyfwdmsg|appendonsend|yahoo_quoted/i;
+const invisible = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+const mobileSignature =
+  /^\s*(?:Sent from my .+|Sent from .+ for (?:iOS|Android)|Get Outlook for .+|Von meinem .+ gesendet|Envoy[eé] de mon .+|Enviado desde mi .+)$/i;
+const hiddenTags = new Set(['head', 'style', 'script', 'title', 'template']);
+const hiddenStyle =
+  /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all|(?:font-size|opacity)\s*:\s*0(?:\.0*)?(?:px|pt|em|rem|%)?\s*(?:!important\s*)?(?:;|$))/i;
 
-function isQuoteContainer(node: DefaultTreeAdapterTypes.ChildNode): boolean {
+type Node = DefaultTreeAdapterTypes.ChildNode;
+type ParentNode = DefaultTreeAdapterTypes.ParentNode;
+
+function isQuoteContainer(node: Node): boolean {
   if (!('tagName' in node)) return false;
   return (
     node.tagName === 'blockquote' ||
@@ -47,13 +55,36 @@ function isQuoteContainer(node: DefaultTreeAdapterTypes.ChildNode): boolean {
   );
 }
 
-function cutAtQuote(html: string): string {
-  const document = parse(html);
-  const pending = [...document.childNodes].reverse();
+function isHidden(node: Node): boolean {
+  return (
+    'tagName' in node &&
+    (hiddenTags.has(node.tagName) ||
+      node.attrs.some(
+        ({ name, value }) => name === 'hidden' || (name === 'style' && hiddenStyle.test(value)),
+      ))
+  );
+}
+
+function children(node: ParentNode | Node): Node[] {
+  return 'childNodes' in node ? node.childNodes : [];
+}
+
+function pruneHidden(root: ParentNode) {
+  const pending: Array<ParentNode | Node> = [root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    const kept = children(node).filter((child) => !isHidden(child));
+    if ('childNodes' in node) node.childNodes = kept;
+    pending.push(...kept);
+  }
+}
+
+function cutAtQuote(root: ParentNode) {
+  const pending = [...children(root)].reverse();
   while (pending.length) {
     const node = pending.pop()!;
     if (isQuoteContainer(node)) {
-      let child = node;
+      let child: Node = node;
       let keep = 0;
       while (child.parentNode) {
         const siblings = child.parentNode.childNodes;
@@ -62,11 +93,10 @@ function cutAtQuote(html: string): string {
         if (!('tagName' in child.parentNode)) break;
         child = child.parentNode;
       }
-      break;
+      return;
     }
-    if ('childNodes' in node) pending.push(...[...node.childNodes].reverse());
+    pending.push(...[...children(node)].reverse());
   }
-  return serialize(document);
 }
 
 async function htmlText(html: string): Promise<string> {
@@ -88,41 +118,55 @@ async function htmlText(html: string): Promise<string> {
   return ((await PostalMime.parse(wrapped)).text ?? '').trim();
 }
 
-async function bodyText(email: Email, cutQuotes: boolean): Promise<string> {
-  if (email.text !== undefined || !email.html) return email.text ?? '';
-  const html = email.html.slice(0, maxHtmlChars);
-  return htmlText(cutQuotes && quoteHint.test(html) ? cutAtQuote(html) : html);
+async function externalText(email: Email): Promise<string> {
+  if (email.text?.trim()) return email.text.trim();
+  return email.html ? htmlText(email.html) : '';
 }
 
 function ownerParts(text: string, forward: boolean): { words: string; forwarded?: string } {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const words: string[] = [];
-  const tidy = () =>
-    words
+  const result = (forwarded?: string) => {
+    const kept = words
       .join('\n')
-      .replace(/(?:\n\s*_{10,}\s*)+$/, '')
+      .replace(/(?:\n\s*(?:_{10,}|-{10,})\s*)+$/, '')
+      .trim()
+      .split('\n');
+    if (kept.length > 1 && mobileSignature.test(kept.at(-1)!)) kept.pop();
+    const own = kept
+      .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+    return forwarded ? { words: own, forwarded } : { words: own };
+  };
   for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]!;
+    const line = lines[index]!.replace(invisible, '');
     const forwarded = forwardMarker.test(line);
     const headerBlock =
       headerBlockFrom.test(line) &&
-      lines.slice(index + 1, index + 5).some((next) => headerBlockDate.test(next));
-    if (forwarded || originalMarker.test(line) || headerBlock) {
-      const rest = lines.slice(index).join('\n').trim();
-      return { words: tidy(), ...(forwarded || forward ? { forwarded: rest } : {}) };
-    }
-    if (/^-- ?$/.test(line)) break;
-    if (quoted.test(line)) continue;
-    const next = lines.slice(index + 1).find((candidate) => candidate.trim());
-    if (attributionEnd.test(line) && (next === undefined || quoted.test(next))) {
+      lines
+        .slice(index + 1, index + 5)
+        .some((next) => headerBlockDate.test(next.replace(invisible, '')));
+    if (forwarded || originalMarker.test(line) || headerBlock)
+      return result(forwarded || forward ? lines.slice(index).join('\n').trim() : undefined);
+    if (attributionEnd.test(line)) {
       if (!attributionStart.test(line) && attributionStart.test(words.at(-1) ?? '')) words.pop();
-      continue;
+      return result();
     }
-    words.push(line);
+    if (/^-- ?$/.test(line)) return result();
+    if (!quoted.test(line)) words.push(line);
   }
-  return { words: tidy() };
+  return result();
+}
+
+async function ownerText(email: Email, forward: boolean) {
+  if (!email.html?.trim()) return ownerParts(email.text ?? '', forward);
+  const document = parse(email.html.slice(0, maxHtmlChars));
+  pruneHidden(document);
+  const whole = ownerParts(await htmlText(serialize(document)), forward);
+  cutAtQuote(document);
+  const own = ownerParts(await htmlText(serialize(document)), forward);
+  return whole.forwarded ? { words: own.words, forwarded: whole.forwarded } : { words: own.words };
 }
 
 function addresses(list: Address[] | undefined): string[] {
@@ -179,7 +223,7 @@ function collectAttachments(files: Attachment[]): MessagingAttachment[] {
 
 async function forwardedMessage(file: Attachment) {
   const inner = await PostalMime.parse(bytesOf(file), parserOptions);
-  const body = (await bodyText(inner, false)).trim();
+  const body = await externalText(inner);
   const named = (list: Address[]) =>
     list
       .flatMap((entry) => entry.group ?? [entry])
@@ -235,10 +279,10 @@ export async function parseInboundEmail(input: {
   let text: string;
   let promptContext: string | undefined;
   if (input.senderRole === 'external') {
-    text = [(await bodyText(email, false)).trim(), ...forwards].filter(Boolean).join('\n\n');
+    text = [await externalText(email), ...forwards].filter(Boolean).join('\n\n');
     promptContext = metadata || undefined;
   } else {
-    const own = ownerParts(await bodyText(email, true), forwardSubject.test(subject));
+    const own = await ownerText(email, forwardSubject.test(subject));
     if (own.forwarded) forwards.unshift(own.forwarded);
     text =
       own.words ||
