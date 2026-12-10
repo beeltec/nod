@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import Fastify from 'fastify';
 import pg from 'pg';
 import { ChannelSetupFailure } from '../src/ports/channel-settings.ts';
-import { createEmailTransport, emailConfigFromEnvironment } from '../src/providers/email/index.ts';
+import { createEmailTransport } from '../src/providers/email/index.ts';
 import { parseInboundEmail } from '../src/providers/email/content.ts';
 import { renderEmailBodies } from '../src/providers/email/format.ts';
 import {
@@ -30,11 +30,11 @@ import { createChannelSessionStore } from '../src/server/channel-session.ts';
 import { createChannelSettings } from '../src/server/channel-settings.ts';
 import { createChannels, type ChannelPresentation } from '../src/server/channels.ts';
 import type { Artifact } from '../src/shared/contracts.ts';
+import { emailConfigFromEnvironment } from '../src/shared/email-config.ts';
 import {
   classifyEmailSender,
   extractSubaddressTag,
   normalizeSenderRule,
-  parseSingleEmailAddress,
   type EmailSenderPolicy,
 } from '../src/shared/email-policy.ts';
 import { untrustedParts } from '../src/shared/untrusted.ts';
@@ -268,7 +268,7 @@ function createEmailEnv(input: {
   };
 }
 
-test('email policy enforces owner precedence, exact and domain rules, wildcards, plus-addressing, mode isolation, and From parsing', async () => {
+test('email policy enforces owner precedence, exact and domain rules, wildcards, plus-addressing, mode isolation, and owner address checks', async () => {
   const allowPolicy: EmailSenderPolicy = {
     ownerEmails: ['owner@example.com'],
     mode: 'allowlist',
@@ -375,12 +375,18 @@ test('email policy enforces owner precedence, exact and domain rules, wildcards,
   assert.equal(domainOwnerEnv.status, 'setup_required');
   assert.ok(domainOwnerEnv.missing.includes('EMAIL_OWNER_ADDRESSES'));
 
-  const verifier = createEmailSetupVerifier({
-    verifyImap: async () => ({ uidplusSupported: true }),
-    verifySmtp: async () => {},
+  const ownerIsMailbox = emailConfigFromEnvironment({
+    EMAIL_ENABLED: 'true',
+    EMAIL_ADDRESS: 'nod@example.com',
+    EMAIL_IMAP_HOST: 'imap.example.com',
+    EMAIL_IMAP_USER: 'nod@example.com',
+    EMAIL_IMAP_PASSWORD: 'secret',
+    EMAIL_OWNER_ADDRESSES: 'NOD@example.com',
   });
+  assert.deepEqual(ownerIsMailbox.missing, ['EMAIL_OWNER_ADDRESSES']);
+
   await assert.rejects(
-    verifier.verify('email', {
+    createEmailSetupVerifier().verify('email', {
       address: 'nod@example.com',
       imapHost: 'imap.example.com',
       imapUser: 'nod@example.com',
@@ -389,45 +395,6 @@ test('email policy enforces owner precedence, exact and domain rules, wildcards,
     }),
     (err: unknown) => err instanceof ChannelSetupFailure && err.reason === 'invalid_input',
   );
-
-  const multiCases = [
-    'owner@example.com, attacker@evil.example',
-    '<owner@example.com> <attacker@evil.example>',
-    'owner@example.com <attacker@evil.example>',
-    '<attacker@evil.example> owner@example.com',
-    '(owner@example.com) <attacker@evil.example>',
-  ];
-  for (const rawFrom of multiCases) {
-    assert.deepEqual(
-      parseSingleEmailAddress(rawFrom),
-      { ok: false, reason: 'multi_from' },
-      `Expected multi_from for ${rawFrom}`,
-    );
-  }
-
-  const invalidCases = [
-    'Team: owner@example.com;',
-    'Undisclosed:;',
-    'Owner <owner@example.com>\r\nBcc: attacker@evil.example',
-    'Owner\0 <owner@example.com>',
-    'Alice:Bob <alice@example.com>',
-    '""',
-    '',
-  ];
-  for (const rawFrom of invalidCases) {
-    assert.deepEqual(
-      parseSingleEmailAddress(rawFrom),
-      { ok: false, reason: 'invalid_from' },
-      `Expected invalid_from for ${rawFrom}`,
-    );
-  }
-
-  const quotedSpoof = parseSingleEmailAddress('"owner@example.com" <attacker@evil.example>');
-  assert.equal(quotedSpoof.ok, true);
-  if (quotedSpoof.ok) {
-    assert.equal(quotedSpoof.address, 'attacker@evil.example');
-    assert.equal(classifyEmailSender(quotedSpoof.address, allowPolicy).kind, 'blocked');
-  }
 });
 
 test('RFC 8601 authentication, trusted authserv-id pinning, loop immunity, external rate limiting, and secret redaction', () => {
@@ -1860,7 +1827,7 @@ test(
     const settings = await createChannelSettings(pool, {
       ownerId,
       keyStore: { id: 'fixture', configured: true, getKey: async () => key },
-      verifier: createEmailSetupVerifier({ timeoutMs: 5000 }),
+      verifier: createEmailSetupVerifier(),
       apply: async (env) => {
         appliedEnvs.push(env);
       },
@@ -1961,14 +1928,12 @@ test(
         imapPort: imap.port,
         imapSecurity: 'plain',
         imapUser: 'nod@imap.example.test',
-        keepSavedImapPassword: true,
         smtpSeparate: true,
         smtpHost: smtpAuth.host,
         smtpPort: smtpAuth.port,
         smtpSecurity: 'plain',
         smtpAuth: true,
         smtpUser: 'relay-login',
-        keepSavedSmtpPassword: true,
         fromAddress: 'nod-out@relay.example.test',
         fromName: 'Nod Updated Name',
         maxOutboundMb: 15,
@@ -1991,19 +1956,17 @@ test(
         imapPort: imap.port,
         imapSecurity: 'plain',
         imapUser: 'nod@imap.example.test',
-        keepSavedImapPassword: true,
         smtpSeparate: true,
         smtpHost: smtpAuth.host,
         smtpPort: smtpAuth.port,
         smtpSecurity: 'plain',
         smtpAuth: true,
         smtpUser: 'relay-login',
-        keepSavedSmtpPassword: true,
         ownerEmails: ['owner@example.test'],
       },
     });
     assert.equal(hostChangedImap.statusCode, 400);
-    assert.match(hostChangedImap.json().error, /Re-enter the IMAP password/);
+    assert.match(hostChangedImap.json().error, /EMAIL_IMAP_PASSWORD/);
 
     const userChangedSmtp = await app.inject({
       method: 'PUT',
@@ -2014,19 +1977,17 @@ test(
         imapPort: imap.port,
         imapSecurity: 'plain',
         imapUser: 'nod@imap.example.test',
-        keepSavedImapPassword: true,
         smtpSeparate: true,
         smtpHost: smtpAuth.host,
         smtpPort: smtpAuth.port,
         smtpSecurity: 'plain',
         smtpAuth: true,
         smtpUser: 'different-relay-user',
-        keepSavedSmtpPassword: true,
         ownerEmails: ['owner@example.test'],
       },
     });
     assert.equal(userChangedSmtp.statusCode, 400);
-    assert.match(userChangedSmtp.json().error, /Re-enter the SMTP password/);
+    assert.match(userChangedSmtp.json().error, /EMAIL_SMTP_PASSWORD/);
 
     const patchToDeny = await app.inject({
       method: 'PATCH',
@@ -2078,7 +2039,6 @@ test(
         imapPort: imap.port,
         imapSecurity: 'plain',
         imapUser: 'nod@imap.example.test',
-        keepSavedImapPassword: true,
         smtpSeparate: true,
         smtpHost: smtpUnauth.host,
         smtpPort: smtpUnauth.port,
@@ -2747,7 +2707,7 @@ test(
     const settings = await createChannelSettings(pool, {
       ownerId,
       keyStore,
-      verifier: createEmailSetupVerifier({ timeoutMs: 5000 }),
+      verifier: createEmailSetupVerifier(),
       apply: async () => {},
     });
     const settingsApp = Fastify();

@@ -15,17 +15,13 @@ import {
 import type { ChannelDiagnostics } from '../../shared/contracts.ts';
 import {
   classifyEmailSender,
-  emailSecurityModes,
-  emailSenderModes,
   normalizeEmailAddress,
-  parseSenderEntries,
   parseSingleEmailAddress,
   replySubject,
   type EmailDropReason,
-  type EmailSecurityMode,
-  type EmailSenderMode,
   type EmailSenderPolicy,
 } from '../../shared/email-policy.ts';
+import { emailConfigFromEnvironment } from '../../shared/email-config.ts';
 import { parseInboundEmail } from './content.ts';
 import { renderEmailBodies } from './format.ts';
 import {
@@ -42,12 +38,7 @@ import {
   type DkimTxtResolver,
   type RawHeader,
 } from './security.ts';
-import {
-  hasUidPlus,
-  imapSecurityOptions,
-  smtpSecurityOptions,
-  validateEmailHost,
-} from './settings.ts';
+import { hasUidPlus, imapSecurityOptions, smtpSecurityOptions } from './settings.ts';
 
 const defaultFallbackPollMs = 30_000;
 const defaultMaxInboundRawBytes = 55 * 1024 * 1024;
@@ -63,33 +54,6 @@ const outboundTruncationNotice = '\n\n[Message truncated — open Nod to read th
 export interface EmailDrop {
   reason: EmailDropReason;
   suppressed: number;
-}
-
-export interface EmailTransportConfig {
-  address: string;
-  imapHost: string;
-  imapPort: number;
-  imapSecurity: EmailSecurityMode;
-  imapUser: string;
-  imapPassword: string;
-  imapFolder: string;
-  smtpSeparate: boolean;
-  smtpHost: string;
-  smtpPort: number;
-  smtpSecurity: EmailSecurityMode;
-  smtpAuth: boolean;
-  smtpUser?: string;
-  smtpPassword?: string;
-  fromName: string;
-  fromAddress: string;
-  replyTo?: string;
-  maxOutboundMb: number;
-  ownerEmails: string[];
-  senderMode: EmailSenderMode;
-  allowlist: string[];
-  denylist: string[];
-  trustedAuthservId?: string;
-  allowUnauthenticatedLocal: boolean;
 }
 
 export interface EmailTransportOptions {
@@ -141,167 +105,6 @@ const threadsSchema = z.array(
     }),
   ]),
 );
-
-function parsePortValue(raw: string | undefined, fallback: number): number | null {
-  if (!raw || !raw.trim()) return fallback;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const port = Number(trimmed);
-  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
-}
-
-function parseSecurityValue(
-  raw: string | undefined,
-  fallback: EmailSecurityMode,
-): EmailSecurityMode | null {
-  if (!raw || !raw.trim()) return fallback;
-  const trimmed = raw.trim();
-  return (emailSecurityModes as readonly string[]).includes(trimmed)
-    ? (trimmed as EmailSecurityMode)
-    : null;
-}
-
-function parseSenderModeValue(raw: string | undefined): EmailSenderMode | null {
-  if (!raw || !raw.trim()) return 'allowlist';
-  const trimmed = raw.trim();
-  return (emailSenderModes as readonly string[]).includes(trimmed)
-    ? (trimmed as EmailSenderMode)
-    : null;
-}
-
-export function emailConfigFromEnvironment(env: Record<string, string | undefined>): {
-  status: MessagingChannel['status'];
-  missing: string[];
-  config?: EmailTransportConfig;
-} {
-  if (env.EMAIL_ENABLED !== 'true') {
-    return { status: 'disabled', missing: [] };
-  }
-  const missing: string[] = [];
-  const address = normalizeEmailAddress(env.EMAIL_ADDRESS ?? '');
-  if (!address) missing.push('EMAIL_ADDRESS');
-
-  const imapHost = validateEmailHost(env.EMAIL_IMAP_HOST ?? '');
-  if (!imapHost) missing.push('EMAIL_IMAP_HOST');
-
-  const imapSecurity = parseSecurityValue(env.EMAIL_IMAP_SECURITY, 'tls');
-  if (!imapSecurity) missing.push('EMAIL_IMAP_SECURITY');
-
-  const imapPort = parsePortValue(
-    env.EMAIL_IMAP_PORT,
-    (imapSecurity ?? 'tls') === 'tls' ? 993 : 143,
-  );
-  if (imapPort === null) missing.push('EMAIL_IMAP_PORT');
-
-  const imapUser = env.EMAIL_IMAP_USER?.trim() ?? '';
-  if (!imapUser) missing.push('EMAIL_IMAP_USER');
-
-  const imapPassword = env.EMAIL_IMAP_PASSWORD ?? '';
-  if (!imapPassword) missing.push('EMAIL_IMAP_PASSWORD');
-
-  const imapFolder = env.EMAIL_IMAP_FOLDER?.trim() || 'INBOX';
-  const smtpSeparate = env.EMAIL_SMTP_SEPARATE === 'true';
-
-  const rawSmtpHost = smtpSeparate
-    ? (env.EMAIL_SMTP_HOST ?? '')
-    : env.EMAIL_SMTP_HOST?.trim() || imapHost || '';
-  const smtpHost = validateEmailHost(rawSmtpHost);
-  if (!smtpHost) missing.push('EMAIL_SMTP_HOST');
-
-  const smtpSecurity = parseSecurityValue(env.EMAIL_SMTP_SECURITY, 'starttls');
-  if (!smtpSecurity) missing.push('EMAIL_SMTP_SECURITY');
-
-  const resolvedSmtpSecurity = smtpSecurity ?? 'starttls';
-  const smtpPort = parsePortValue(
-    env.EMAIL_SMTP_PORT,
-    resolvedSmtpSecurity === 'tls' ? 465 : resolvedSmtpSecurity === 'starttls' ? 587 : 25,
-  );
-  if (smtpPort === null) missing.push('EMAIL_SMTP_PORT');
-
-  const smtpAuth = smtpSeparate ? env.EMAIL_SMTP_AUTH !== 'false' : true;
-  const smtpUser = smtpAuth
-    ? ((smtpSeparate ? env.EMAIL_SMTP_USER?.trim() : env.EMAIL_SMTP_USER?.trim() || imapUser) ?? '')
-    : undefined;
-  const smtpPassword = smtpAuth
-    ? ((smtpSeparate ? env.EMAIL_SMTP_PASSWORD : env.EMAIL_SMTP_PASSWORD || imapPassword) ?? '')
-    : undefined;
-  if (smtpAuth && !smtpUser) missing.push('EMAIL_SMTP_USER');
-  if (smtpAuth && !smtpPassword) missing.push('EMAIL_SMTP_PASSWORD');
-
-  const ownersParsed = parseSenderEntries(env.EMAIL_OWNER_ADDRESSES ?? '');
-  const ownerEmails =
-    ownersParsed.invalid.length === 0 &&
-    ownersParsed.valid.length > 0 &&
-    ownersParsed.valid.every((entry) => entry.kind === 'address')
-      ? ownersParsed.valid.map((entry) => entry.rule)
-      : [];
-  if (!ownerEmails.length) missing.push('EMAIL_OWNER_ADDRESSES');
-
-  const senderMode = parseSenderModeValue(env.EMAIL_SENDER_MODE);
-  if (!senderMode) missing.push('EMAIL_SENDER_MODE');
-
-  const allowlist = parseSenderEntries(env.EMAIL_ALLOWLIST ?? '').valid.map((entry) => entry.rule);
-  const denylist = parseSenderEntries(env.EMAIL_DENYLIST ?? '').valid.map((entry) => entry.rule);
-
-  const rawMaxOutbound = env.EMAIL_MAX_OUTBOUND_MB?.trim();
-  const parsedMaxOutbound = rawMaxOutbound ? Number(rawMaxOutbound) : 20;
-  const maxOutboundMb =
-    Number.isInteger(parsedMaxOutbound) && parsedMaxOutbound >= 1 && parsedMaxOutbound <= 100
-      ? parsedMaxOutbound
-      : 20;
-
-  const fromName = (env.EMAIL_FROM_NAME ?? '').trim() || 'Nod';
-  const fromAddress = normalizeEmailAddress(env.EMAIL_FROM_ADDRESS ?? '') ?? address ?? '';
-  const explicitReplyTo = normalizeEmailAddress(env.EMAIL_REPLY_TO ?? '') ?? undefined;
-  const replyTo =
-    explicitReplyTo ?? (smtpSeparate && address && fromAddress !== address ? address : undefined);
-  const trustedAuthservId = env.EMAIL_TRUSTED_AUTHSERV_ID?.trim() || undefined;
-  const allowUnauthenticatedLocal = env.EMAIL_ALLOW_UNAUTHENTICATED_LOCAL === 'true';
-
-  if (
-    missing.length ||
-    !address ||
-    !imapHost ||
-    !imapSecurity ||
-    imapPort === null ||
-    !smtpHost ||
-    !smtpSecurity ||
-    smtpPort === null ||
-    !senderMode
-  ) {
-    return { status: 'setup_required', missing };
-  }
-
-  return {
-    status: 'configured',
-    missing: [],
-    config: {
-      address,
-      imapHost,
-      imapPort,
-      imapSecurity,
-      imapUser,
-      imapPassword,
-      imapFolder,
-      smtpSeparate,
-      smtpHost,
-      smtpPort,
-      smtpSecurity,
-      smtpAuth,
-      ...(smtpAuth ? { smtpUser, smtpPassword } : {}),
-      fromName,
-      fromAddress,
-      ...(replyTo ? { replyTo } : {}),
-      maxOutboundMb,
-      ownerEmails,
-      senderMode,
-      allowlist,
-      denylist,
-      ...(trustedAuthservId ? { trustedAuthservId } : {}),
-      allowUnauthenticatedLocal,
-    },
-  };
-}
 
 function createMemorySessionStore(): ChannelSessionStore {
   const map = new Map<string, string>();

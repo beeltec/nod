@@ -15,17 +15,13 @@ import type {
   ChannelProvider,
   ChannelSetupSummary,
   ChannelLinkStatus,
-  EmailChannelSummary,
 } from '../shared/contracts.ts';
 import {
-  emailSecurityModes,
-  emailSenderModes,
-  normalizeEmailAddress,
-  normalizeSenderRule,
-  parseSenderEntries,
-  type EmailSecurityMode,
-  type EmailSenderMode,
-} from '../shared/email-policy.ts';
+  emailConfigError,
+  emailConfigFromEnvironment,
+  emailConfigSummary,
+} from '../shared/email-config.ts';
+import { emailSecurityModes, emailSenderModes } from '../shared/email-policy.ts';
 import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type { ChannelPairingRequest } from '../ports/messaging.ts';
 
@@ -36,47 +32,13 @@ export type ChannelConnectionObservation = {
   state: 'disabled' | 'setup_pending' | 'connected' | 'configured_unverified';
 };
 
-function parsePort(value: string | undefined, fallback: number) {
-  if (!value) return fallback;
-  if (!/^\d+$/.test(value)) return NaN;
-  const port = Number(value);
-  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : NaN;
-}
-
 function managedConfigurationReady(provider: ChannelProvider, values: Record<string, string>) {
   if (provider === 'telegram')
     return (
       /^\d+:[A-Za-z0-9_-]+$/.test(values.TELEGRAM_BOT_TOKEN ?? '') &&
       telegramSecret.test(values.TELEGRAM_WEBHOOK_SECRET_TOKEN ?? '')
     );
-  if (provider === 'email') {
-    if (normalizeEmailAddress(values.EMAIL_ADDRESS ?? '') === null) return false;
-    if (
-      !values.EMAIL_IMAP_HOST?.trim() ||
-      !values.EMAIL_IMAP_USER?.trim() ||
-      !values.EMAIL_IMAP_PASSWORD
-    )
-      return false;
-    const smtpSeparate = values.EMAIL_SMTP_SEPARATE === 'true';
-    const smtpHost = smtpSeparate
-      ? values.EMAIL_SMTP_HOST
-      : values.EMAIL_SMTP_HOST || values.EMAIL_IMAP_HOST;
-    if (!smtpHost?.trim()) return false;
-    if (
-      smtpSeparate &&
-      values.EMAIL_SMTP_AUTH !== 'false' &&
-      (!values.EMAIL_SMTP_USER?.trim() || !values.EMAIL_SMTP_PASSWORD)
-    )
-      return false;
-    const rawOwners = (values.EMAIL_OWNER_ADDRESSES ?? '').trim();
-    if (!rawOwners) return false;
-    const owners = parseSenderEntries(rawOwners);
-    return (
-      owners.invalid.length === 0 &&
-      owners.valid.length > 0 &&
-      owners.valid.every((entry) => entry.kind === 'address')
-    );
-  }
+  if (provider === 'email') return emailConfigFromEnvironment(values).status === 'configured';
   if (values.WHATSAPP_POLICY_CONFIRMED !== 'true') return false;
   if (linkedModes.has(values.WHATSAPP_MODE ?? '')) return true;
   return (
@@ -267,79 +229,8 @@ const fields: Record<ChannelProvider, Set<string>> = {
     'EMAIL_DENYLIST',
     'EMAIL_TRUSTED_AUTHSERV_ID',
     'EMAIL_ALLOW_UNAUTHENTICATED_LOCAL',
-    'EMAIL_UIDPLUS_SUPPORTED',
   ]),
 };
-
-function managedEmailSummary(values: Record<string, string>): EmailChannelSummary | undefined {
-  const address = normalizeEmailAddress(values.EMAIL_ADDRESS ?? '');
-  const imapHost = values.EMAIL_IMAP_HOST?.trim();
-  const imapUser = values.EMAIL_IMAP_USER?.trim();
-  const smtpSeparate = values.EMAIL_SMTP_SEPARATE === 'true';
-  const smtpHost = (
-    smtpSeparate ? values.EMAIL_SMTP_HOST : values.EMAIL_SMTP_HOST || imapHost
-  )?.trim();
-  if (!address || !imapHost || !imapUser || !smtpHost) return undefined;
-  const imapSecurity: EmailSecurityMode = (emailSecurityModes as readonly string[]).includes(
-    values.EMAIL_IMAP_SECURITY ?? '',
-  )
-    ? (values.EMAIL_IMAP_SECURITY as EmailSecurityMode)
-    : 'tls';
-  const smtpSecurity: EmailSecurityMode = (emailSecurityModes as readonly string[]).includes(
-    values.EMAIL_SMTP_SECURITY ?? '',
-  )
-    ? (values.EMAIL_SMTP_SECURITY as EmailSecurityMode)
-    : 'starttls';
-  const imapPort = parsePort(values.EMAIL_IMAP_PORT, imapSecurity === 'tls' ? 993 : 143);
-  const smtpPort = parsePort(
-    values.EMAIL_SMTP_PORT,
-    smtpSecurity === 'tls' ? 465 : smtpSecurity === 'starttls' ? 587 : 25,
-  );
-  const maxOutbound = values.EMAIL_MAX_OUTBOUND_MB ? Number(values.EMAIL_MAX_OUTBOUND_MB) : 20;
-  const senderMode: EmailSenderMode = (emailSenderModes as readonly string[]).includes(
-    values.EMAIL_SENDER_MODE ?? '',
-  )
-    ? (values.EMAIL_SENDER_MODE as EmailSenderMode)
-    : 'allowlist';
-  const fromAddress = normalizeEmailAddress(values.EMAIL_FROM_ADDRESS ?? '') ?? address;
-  const replyTo = normalizeEmailAddress(values.EMAIL_REPLY_TO ?? '') ?? undefined;
-  const parsed = emailSummarySchema.safeParse({
-    address,
-    imapHost,
-    imapPort: Number.isInteger(imapPort) ? imapPort : 993,
-    imapSecurity,
-    imapUser,
-    imapFolder: values.EMAIL_IMAP_FOLDER?.trim() || 'INBOX',
-    smtpSeparate,
-    smtpHost,
-    smtpPort: Number.isInteger(smtpPort) ? smtpPort : 587,
-    smtpSecurity,
-    smtpAuth: values.EMAIL_SMTP_AUTH !== 'false',
-    ...(values.EMAIL_SMTP_USER?.trim() ? { smtpUser: values.EMAIL_SMTP_USER.trim() } : {}),
-    fromName: (values.EMAIL_FROM_NAME ?? 'Nod').trim(),
-    fromAddress,
-    ...(replyTo ? { replyTo } : {}),
-    maxOutboundMb:
-      Number.isInteger(maxOutbound) && maxOutbound >= 1 && maxOutbound <= 100 ? maxOutbound : 20,
-    ownerEmails: parseSenderEntries(values.EMAIL_OWNER_ADDRESSES ?? '')
-      .valid.filter((entry) => entry.kind === 'address')
-      .map((entry) => entry.rule),
-    senderMode,
-    allowlist: parseSenderEntries(values.EMAIL_ALLOWLIST ?? '').valid.map((entry) => entry.rule),
-    denylist: parseSenderEntries(values.EMAIL_DENYLIST ?? '').valid.map((entry) => entry.rule),
-    ...(values.EMAIL_TRUSTED_AUTHSERV_ID?.trim()
-      ? { trustedAuthservId: values.EMAIL_TRUSTED_AUTHSERV_ID.trim() }
-      : {}),
-    ...(values.EMAIL_ALLOW_UNAUTHENTICATED_LOCAL === 'true'
-      ? { allowUnauthenticatedLocal: true }
-      : {}),
-    ...(values.EMAIL_UIDPLUS_SUPPORTED !== undefined
-      ? { uidplusSupported: values.EMAIL_UIDPLUS_SUPPORTED === 'true' }
-      : {}),
-  });
-  return parsed.success ? parsed.data : undefined;
-}
-
 export function managedChannelEnvironment(environment: Record<string, string | undefined>) {
   const managed: Partial<Record<ChannelProvider, Record<string, string>>> = {};
   for (const provider of ['telegram', 'whatsapp', 'email'] as const) {
@@ -351,42 +242,13 @@ export function managedChannelEnvironment(environment: Record<string, string | u
     );
     if (!Object.keys(values).length) continue;
     const enabled = `${provider.toUpperCase()}_ENABLED`;
-    const booleanFields =
-      provider === 'email'
-        ? [
-            enabled,
-            'EMAIL_SMTP_SEPARATE',
-            'EMAIL_SMTP_AUTH',
-            'EMAIL_ALLOW_UNAUTHENTICATED_LOCAL',
-            'EMAIL_UIDPLUS_SUPPORTED',
-          ]
-        : [enabled, ...(provider === 'whatsapp' ? ['WHATSAPP_POLICY_CONFIRMED'] : [])];
-    for (const name of booleanFields)
+    for (const name of [enabled, ...(provider === 'whatsapp' ? ['WHATSAPP_POLICY_CONFIRMED'] : [])])
       if (values[name] !== undefined && !['true', 'false'].includes(values[name]))
         throw new Error(`${name} must be true, false or empty.`);
     values[enabled] ??= 'true';
     if (provider === 'email') {
-      for (const name of ['EMAIL_IMAP_SECURITY', 'EMAIL_SMTP_SECURITY'] as const)
-        if (
-          values[name] !== undefined &&
-          !(emailSecurityModes as readonly string[]).includes(values[name])
-        )
-          throw new Error(`Invalid ${name}.`);
-      if (
-        values.EMAIL_SENDER_MODE !== undefined &&
-        !(emailSenderModes as readonly string[]).includes(values.EMAIL_SENDER_MODE)
-      )
-        throw new Error('Invalid EMAIL_SENDER_MODE.');
-      for (const name of ['EMAIL_IMAP_PORT', 'EMAIL_SMTP_PORT'] as const)
-        if (values[name] !== undefined && Number.isNaN(parsePort(values[name], 0)))
-          throw new Error(`Invalid ${name}.`);
-      if (
-        values.EMAIL_MAX_OUTBOUND_MB !== undefined &&
-        (!/^\d+$/.test(values.EMAIL_MAX_OUTBOUND_MB) ||
-          Number(values.EMAIL_MAX_OUTBOUND_MB) < 1 ||
-          Number(values.EMAIL_MAX_OUTBOUND_MB) > 100)
-      )
-        throw new Error('Invalid EMAIL_MAX_OUTBOUND_MB.');
+      const invalid = emailConfigFromEnvironment(values).missing.filter((name) => values[name]);
+      if (invalid.length) throw new Error(emailConfigError(invalid));
       managed[provider] = values;
       continue;
     }
@@ -603,15 +465,13 @@ export async function createChannelSettings(
       const values = managed[provider];
       if (!values) continue;
       if (provider === 'email') {
-        const email = managedEmailSummary(values);
-        const address = normalizeEmailAddress(values.EMAIL_ADDRESS ?? '') ?? undefined;
+        const { config } = emailConfigFromEnvironment({ ...values, EMAIL_ENABLED: 'true' });
         const summary = summarySchema.parse({
           provider: 'email',
           enabled: values.EMAIL_ENABLED === 'true',
           managed: true,
           mode: 'imap_smtp',
-          ...(address ? { accountHandle: address } : {}),
-          ...(email ? { email } : {}),
+          ...(config ? { accountHandle: config.address, email: emailConfigSummary(config) } : {}),
         });
         rows.push({ provider: 'email', enabled: summary.enabled, ciphertext: null, summary });
         continue;
@@ -694,146 +554,53 @@ export async function createChannelSettings(
       return true;
     });
   }
-  async function resolveEmailSetupInput(input: unknown) {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
-    const raw = { ...(input as Record<string, unknown>) };
-    const keepImap = raw.keepSavedImapPassword === true;
-    const keepSmtp = raw.keepSavedSmtpPassword === true;
-    delete raw.keepSavedImapPassword;
-    delete raw.keepSavedSmtpPassword;
-    const imapBlank = raw.imapPassword === undefined || raw.imapPassword === '';
-    const smtpSeparate = raw.smtpSeparate === true;
-    const smtpAuth = raw.smtpAuth !== false;
-    const smtpBlank = raw.smtpPassword === undefined || raw.smtpPassword === '';
-    const existing = await savedRow('email');
-    if (keepImap || imapBlank) {
-      if (existing && imapBlank) {
-        const submittedHost =
-          typeof raw.imapHost === 'string' ? raw.imapHost.trim().toLowerCase() : '';
-        const submittedUser = typeof raw.imapUser === 'string' ? raw.imapUser.trim() : '';
-        const savedHost = (existing.configured.EMAIL_IMAP_HOST ?? '').trim().toLowerCase();
-        const savedUser = (existing.configured.EMAIL_IMAP_USER ?? '').trim();
-        if (
-          savedHost &&
-          savedUser &&
-          submittedHost === savedHost &&
-          submittedUser === savedUser &&
-          existing.configured.EMAIL_IMAP_PASSWORD
-        ) {
-          raw.imapPassword = existing.configured.EMAIL_IMAP_PASSWORD;
-        } else if (keepImap) {
-          throw new ChannelSetupFailure(
-            'invalid_input',
-            'Re-enter the IMAP password when changing the IMAP host or username.',
-          );
-        }
-      } else if (keepImap && imapBlank) {
-        throw new ChannelSetupFailure('invalid_input', 'Enter the IMAP password to connect email.');
-      }
+  async function withSavedEmailPasswords(input: unknown) {
+    const saved = await savedRow('email');
+    if (!saved || !input || typeof input !== 'object') return input;
+    const next: Record<string, unknown> = { ...input };
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+    for (const leg of ['imap', 'smtp'] as const) {
+      const prefix = `EMAIL_${leg.toUpperCase()}`;
+      const password = saved.configured[`${prefix}_PASSWORD`];
+      const host = text(next[`${leg}Host`]).toLowerCase();
+      if (
+        !next[`${leg}Password`] &&
+        password &&
+        host &&
+        host === text(saved.configured[`${prefix}_HOST`]).toLowerCase() &&
+        text(next[`${leg}User`]) === text(saved.configured[`${prefix}_USER`])
+      )
+        next[`${leg}Password`] = password;
     }
-    if (smtpSeparate && smtpAuth && (keepSmtp || smtpBlank)) {
-      if (existing && smtpBlank) {
-        const submittedHost =
-          typeof raw.smtpHost === 'string' ? raw.smtpHost.trim().toLowerCase() : '';
-        const submittedUser = typeof raw.smtpUser === 'string' ? raw.smtpUser.trim() : '';
-        const savedHost = (existing.configured.EMAIL_SMTP_HOST ?? '').trim().toLowerCase();
-        const savedUser = (existing.configured.EMAIL_SMTP_USER ?? '').trim();
-        if (
-          savedHost &&
-          savedUser &&
-          submittedHost === savedHost &&
-          submittedUser === savedUser &&
-          existing.configured.EMAIL_SMTP_PASSWORD
-        ) {
-          raw.smtpPassword = existing.configured.EMAIL_SMTP_PASSWORD;
-        } else if (keepSmtp) {
-          throw new ChannelSetupFailure(
-            'invalid_input',
-            'Re-enter the SMTP password when changing the SMTP host or username.',
-          );
-        }
-      } else if (keepSmtp && smtpBlank) {
-        throw new ChannelSetupFailure(
-          'invalid_input',
-          'Enter the SMTP password to connect a separate SMTP server.',
-        );
-      }
-    }
-    return raw;
+    return next;
   }
 
   async function updateEmailPolicy(input: unknown) {
     const parsed = emailPolicySchema.safeParse(input);
     if (!parsed.success)
       throw new ChannelSetupFailure('invalid_input', 'Check the owner addresses and sender lists.');
-    const ownerEmails: string[] = [];
-    const seenOwners = new Set<string>();
-    for (const entry of parsed.data.ownerEmails) {
-      const normalized = normalizeEmailAddress(entry);
-      if (!normalized)
-        throw new ChannelSetupFailure(
-          'invalid_input',
-          'Owner addresses must be exact valid email addresses.',
-        );
-      if (!seenOwners.has(normalized)) {
-        seenOwners.add(normalized);
-        ownerEmails.push(normalized);
-      }
-    }
-    if (!ownerEmails.length)
-      throw new ChannelSetupFailure('invalid_input', 'Add at least one owner email address.');
-    const normalizeList = (entries: string[]) => {
-      const result: string[] = [];
-      const seen = new Set<string>();
-      for (const entry of entries) {
-        const normalized = normalizeSenderRule(entry);
-        if (!normalized.ok) throw new ChannelSetupFailure('invalid_input', normalized.error);
-        if (!seen.has(normalized.rule)) {
-          seen.add(normalized.rule);
-          result.push(normalized.rule);
-        }
-      }
-      return result;
-    };
-    const allowlist = normalizeList(parsed.data.allowlist);
-    const denylist = normalizeList(parsed.data.denylist);
-    const ownerValue = ownerEmails.join(',');
-    const allowlistValue = allowlist.join(',');
-    const denylistValue = denylist.join(',');
-    if (ownerValue.length > 8192 || allowlistValue.length > 8192 || denylistValue.length > 8192)
-      throw new ChannelSetupFailure('invalid_input', 'Sender policy lists are too large.');
     return exclusive(async () => {
       if (managed.email) throw new ChannelSetupFailure('server_managed');
       const current = await savedRow('email');
       if (!current) throw new ChannelSetupFailure('pairing_unavailable');
-      const currentSummary = summarySchema.parse(current.row.summary);
-      if (!currentSummary.email) throw new ChannelSetupFailure('pairing_unavailable');
-      const oldEnvironment = await environment();
-      const policyEnvironment = {
-        EMAIL_OWNER_ADDRESSES: ownerValue,
+      const configured = {
+        ...current.configured,
+        EMAIL_OWNER_ADDRESSES: parsed.data.ownerEmails.join(','),
         EMAIL_SENDER_MODE: parsed.data.senderMode,
-        EMAIL_ALLOWLIST: allowlistValue,
-        EMAIL_DENYLIST: denylistValue,
+        EMAIL_ALLOWLIST: parsed.data.allowlist.join(','),
+        EMAIL_DENYLIST: parsed.data.denylist.join(','),
       };
-      const nextConfigured = { ...current.configured, ...policyEnvironment };
-      const nextSummary = summarySchema.parse({
-        ...currentSummary,
-        email: {
-          ...currentSummary.email,
-          ownerEmails,
-          senderMode: parsed.data.senderMode,
-          allowlist,
-          denylist,
-        },
+      const { config, missing } = emailConfigFromEnvironment(configured);
+      if (!config) throw new ChannelSetupFailure('invalid_input', emailConfigError(missing));
+      const summary = summarySchema.parse({
+        ...current.row.summary,
+        email: emailConfigSummary(config),
       });
-      const ciphertext = seal(await encryptionKey(), owner, 'email', nextConfigured);
-      const nextEnvironment = { ...oldEnvironment, ...policyEnvironment };
+      const oldEnvironment = await environment();
+      const ciphertext = seal(await encryptionKey(), owner, 'email', configured);
       try {
-        await store.save(
-          { provider: 'email', enabled: true, ciphertext, summary: nextSummary },
-          async () => {
-            await options.apply(nextEnvironment);
-          },
+        await store.save({ provider: 'email', enabled: true, ciphertext, summary }, () =>
+          options.apply({ ...oldEnvironment, ...configured }),
         );
       } catch (error) {
         try {
@@ -841,7 +608,7 @@ export async function createChannelSettings(
         } catch {}
         throw error;
       }
-      return { ok: true, channel: nextSummary };
+      return { ok: true, channel: summary };
     });
   }
 
@@ -863,7 +630,7 @@ export async function createChannelSettings(
       if (input !== undefined) {
         const encryption = await encryptionKey();
         const verificationInput =
-          provider === 'email' ? await resolveEmailSetupInput(input) : input;
+          provider === 'email' ? await withSavedEmailPasswords(input) : input;
         const verified = await options.verifier.verify(provider, verificationInput);
         configured = z.record(z.string(), z.string().max(8192)).parse(verified.environment);
         if (Object.keys(configured).some((key) => !fields[provider].has(key)))

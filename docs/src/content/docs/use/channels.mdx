@@ -105,7 +105,7 @@ Connect a dedicated email mailbox for Nod over IMAP and SMTP. Use a mailbox set 
 1. Under **Inbound mailbox (IMAP)**, enter the dedicated **Mailbox address**, **IMAP host**, **Port**, **Security** (`TLS`, `STARTTLS`, or `None`), **Username**, and **Password**. Open **Advanced options** to change the **Mailbox folder** (default `INBOX`) or **Max outbound email size (MB)** (1 to 100 MB, default 20 MB).
 2. Under **Outbound sending (SMTP)**, choose **Send through the same mail server** or **Use a separate SMTP relay**.
 3. Under **Who can email Nod**, enter **Your email address**. Open **Add more senders or change sender policy** to add more owner addresses or configure **Other senders**.
-4. Select **Verify & connect**. Nod tests both the IMAP and SMTP connections before saving your settings encrypted.
+4. Select **Verify & connect**. Nod tests both the IMAP and SMTP connections, and checks that it can remove mail from the mailbox folder, before saving your settings encrypted.
 
 </Steps>
 
@@ -132,7 +132,7 @@ Nod never runs IMAP `APPEND` to a `Sent` folder. Some mail providers, such as Gm
 
 Nod separates authenticated owner chat from external mail:
 
-- **Your email addresses** (exact email addresses only, no domain rules) get authenticated two-way chat with Nod. Mail from these addresses counts as your words, can approve actions, and receives email replies from Nod. Nod matches owner addresses exactly, so add any plus-address alias you send from (such as `you+work@example.com`) explicitly.
+- **Your email addresses** (exact email addresses only, no domain rules) get authenticated two-way chat with Nod. Mail from these addresses counts as your words, can approve actions, and receives email replies from Nod. Nod matches owner addresses exactly, so add any plus-address alias you send from (such as `you+work@example.com`) explicitly. An owner address can't be Nod's mailbox address or its **From address**, so Nod never reads its own replies as your words.
 - **Other senders** arrive strictly as untrusted external email. They never count as your words, never approve actions, and never receive automatic external replies from Nod. Instead, Nod notifies you in the Nod app and in your last-used chat channel (or at your primary owner email address if you haven't written from Telegram or WhatsApp). Nod never sends `Reply-All`, CC, or BCC to external recipients.
 
 Under **Other senders**, choose between two modes:
