@@ -1177,7 +1177,6 @@ test(
     notifyRefresh();
     await until(() => smtp.messages.length === 4, 5000, 'Nod-initiated proactive email');
     const sentProactive = smtp.messages[3]!;
-    assert.equal(sentProactive.parsedSubject, 'Morning Brief');
     assert.equal(sentProactive.parsedInReplyTo, undefined);
     assert.deepEqual(sentProactive.parsedReferences, []);
     assert.ok(sentProactive.parsedMessageId);

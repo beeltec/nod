@@ -42,12 +42,6 @@ import { pendingAnswerChoicesSql } from './answer-choices.ts';
 const replyCommand = /^\/(memory|context|usage)(?:@[A-Za-z0-9_]+)?$/i;
 const taskCommand = /^\/(tasks|status|stop|clear)(?:@[A-Za-z0-9_]+)?$/i;
 
-class ChannelAcceptInterrupt extends Error {
-  constructor(readonly outcome: 'aborted' | 'rejected') {
-    super('Channel configuration changed.');
-  }
-}
-
 export type ChannelPresentation =
   | {
       kind: 'delivery';
@@ -200,21 +194,16 @@ interface InboxRow extends ChannelIdentity {
   conversation_thread_id: string | null;
   media_usage_ids: string[];
   sender_role: 'owner' | 'external';
-  is_owner_anchor: boolean;
   prompt_context: string | null;
 }
 interface OutboxRow extends ChannelIdentity {
   message_id: string;
   owner_id: string;
   message_thread_id: string | null;
-  message_turn_id: string | null;
   thread_id: string;
   sender_role: 'owner' | 'external';
-  is_owner_anchor: boolean;
   source_id: string;
-  inbox_turn_id: string | null;
-  turn_task_id: string | null;
-  turn_channel_source_id: string | null;
+  replies_to_source: boolean;
   text: string;
   attachments: unknown[];
   reply_to_message_id: string | null;
@@ -249,7 +238,6 @@ const messageSchema = z
     replyToMessageId: z.string().min(1).optional(),
     senderRole: z.enum(['owner', 'external']).optional(),
     promptContext: z.string().max(100_000).optional(),
-    subject: z.string().max(1000).optional(),
   })
   .refine((message) =>
     Boolean(message.text || message.attachments?.length || message.promptContext?.trim()),
@@ -477,8 +465,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       | Promise<{ text: string; attachments?: Artifact[]; presentation?: ChannelPresentation }>
       | { text: string; attachments?: Artifact[]; presentation?: ChannelPresentation },
   ) {
-    if (closed || replacing) throw new ChannelAcceptInterrupt('aborted');
-    if (!permitted(inbox)) throw new ChannelAcceptInterrupt('rejected');
+    if (closed || replacing || !permitted(inbox)) throw new Error('Channel configuration changed.');
     const receipt = await client.query(
       `INSERT INTO channel_inbox(source_id,provider,account_id,sender_id,thread_id,text,received_at,message_id,state,owner_id,channel,sender_role)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'discarded',$9,$10,'owner') ON CONFLICT(source_id) DO NOTHING`,
@@ -495,7 +482,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         conversationChannel(inbox),
       ],
     );
-    if (!receipt.rowCount) return false;
+    if (!receipt.rowCount) return 'duplicate';
     const thread: string | null = options.activeThread
       ? (await options.activeThread(client)).id
       : ((
@@ -505,9 +492,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         ).rows[0]?.id ?? null);
     const reply = await compose(thread);
     await saveReply(client, inbox.sourceId, thread, reply);
-    if (closed || replacing) throw new ChannelAcceptInterrupt('aborted');
-    if (!permitted(inbox)) throw new ChannelAcceptInterrupt('rejected');
-    return true;
+    if (closed || replacing || !permitted(inbox)) throw new Error('Channel configuration changed.');
+    return 'committed';
   }
 
   async function acceptReaction(input: InboundReaction, channelId: string) {
@@ -536,7 +522,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     signal?.throwIfAborted();
     const row = (
       await pool.query<ChannelIdentity & { source_id: string; thread_id: string; at: Date }>(
-        "SELECT provider,account_id,sender_id,source_id,thread_id,received_at AS at FROM channel_inbox WHERE message_id=$1 AND owner_id=$2 AND sender_role='owner' AND NOT is_owner_anchor",
+        "SELECT provider,account_id,sender_id,source_id,thread_id,received_at AS at FROM channel_inbox WHERE message_id=$1 AND owner_id=$2 AND sender_role='owner'",
         [messageId, ownerId],
       )
     ).rows[0];
@@ -574,7 +560,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     );
   }
 
-  function permittedExternal(row: ChannelIdentity) {
+  function externalChannel(row: ChannelIdentity) {
     updateConfiguration();
     const channel = channels.find(
       (item) =>
@@ -582,8 +568,10 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         item.status === 'configured' &&
         item.accountId === row.account_id,
     );
-    if (!channel?.externalPolicy) return false;
-    return classifyEmailSender(row.sender_id, channel.externalPolicy).kind === 'external_allowed';
+    return channel?.externalPolicy &&
+      classifyEmailSender(row.sender_id, channel.externalPolicy).kind === 'external_allowed'
+      ? channel
+      : undefined;
   }
 
   function owned(row: ChannelIdentity) {
@@ -651,7 +639,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
            AND $6=ANY(o.provider_message_ids) AND o.state='sent'
          UNION ALL
          SELECT message_id FROM channel_inbox WHERE owner_id=$1 AND provider=$2 AND account_id=$3
-           AND sender_id=$4 AND thread_id=$5 AND sender_role='owner' AND NOT is_owner_anchor
+           AND sender_id=$4 AND thread_id=$5 AND sender_role='owner'
            AND source_id=$7 AND state='submitted'
          LIMIT 1`,
         [
@@ -933,18 +921,23 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       dropped('invalid_message');
       return 'rejected';
     }
-    const { accountId, senderId, messageId, threadId, sentAt, replyToMessageId, promptContext } =
-      parsed.data;
-    const senderRole = parsed.data.senderRole ?? 'owner';
-    const isExternal = senderRole === 'external';
+    const { accountId, senderId, messageId, threadId, sentAt, replyToMessageId } = parsed.data;
+    const isExternal = parsed.data.senderRole === 'external';
     let { text } = parsed.data;
+    let promptContext = parsed.data.promptContext ?? null;
     const identity = { provider: channelId, account_id: accountId, sender_id: senderId };
-    const allowed = () => (isExternal ? permittedExternal(identity) : permitted(identity));
-    if (closed || replacing) return 'aborted';
-    if (!allowed()) {
-      dropped(isExternal ? 'sender_blocked' : 'not_linked');
-      return 'rejected';
-    }
+    const interrupted = (): InboundAcceptResult | undefined =>
+      closed || replacing || receiveSignal.aborted
+        ? 'aborted'
+        : (isExternal ? externalChannel(identity) : permitted(identity))
+          ? undefined
+          : 'rejected';
+    const assertActive = () => {
+      if (interrupted()) throw new Error('Channel configuration changed.');
+    };
+    const refused = interrupted();
+    if (refused === 'rejected') dropped(isExternal ? 'sender_blocked' : 'not_linked');
+    if (refused) return refused;
     let media: Awaited<ReturnType<ChannelMedia['prepare']>> | undefined;
     try {
       const sourceId = `channel:${channelId}:${accountId}:${messageId}`;
@@ -954,18 +947,16 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           ownerId,
         ])
       ).rows[0];
-      if (isExternal && recorded) return 'duplicate';
       const hasMedia = Boolean(parsed.data.attachments?.length);
       const modelMissingAtIntake = !isExternal && hasMedia && options.modelConfigured?.() === false;
-      if (recorded && hasMedia) return 'duplicate';
+      if (recorded && (hasMedia || isExternal)) return 'duplicate';
       const mediaThreadId = hasMedia
         ? (await transaction(async (client) => options.activeThread?.(client), pool))?.id
         : undefined;
-      let effectivePromptContext = promptContext ?? null;
-      let conversationDiscarded: InboundAcceptResult | undefined;
-      async function currentConversation(client: PoolClient) {
-        if (!mediaThreadId || (await options.activeThread?.(client))?.id === mediaThreadId)
-          return true;
+      async function discardedConversation(
+        client: PoolClient,
+      ): Promise<InboundAcceptResult | undefined> {
+        if (!mediaThreadId || (await options.activeThread?.(client))?.id === mediaThreadId) return;
         const discarded = await client.query(
           `INSERT INTO channel_inbox(source_id,provider,account_id,sender_id,thread_id,text,received_at,state,owner_id,channel,conversation_thread_id,sender_role,prompt_context)
            VALUES($1,$2,$3,$4,$5,'',$6,'discarded',$7,$8,$9,$10,$11) ON CONFLICT(source_id) DO NOTHING`,
@@ -979,32 +970,33 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
             ownerId,
             isExternal ? null : conversationChannel(identity),
             mediaThreadId,
-            senderRole,
-            effectivePromptContext,
+            isExternal ? 'external' : 'owner',
+            promptContext,
           ],
         );
-        conversationDiscarded = discarded.rowCount ? 'committed' : 'duplicate';
-        return false;
+        return discarded.rowCount ? 'committed' : 'duplicate';
       }
-      if (closed || replacing || receiveSignal.aborted) return 'aborted';
-      if (!allowed()) return 'rejected';
-      const requestModelSetup = async (): Promise<InboundAcceptResult> => {
-        const outcome = await transaction(async (client): Promise<InboundAcceptResult> => {
-          if (!(await currentConversation(client))) return conversationDiscarded ?? 'committed';
-          const saved = await replyWithoutTurn(
-            client,
-            { ...identity, sourceId, threadId, sentAt, text: '' },
-            () => ({
-              text: `Connect a model service and choose a model in ${appPages['/settings/models']}.`,
-            }),
-          );
-          return saved ? 'committed' : 'duplicate';
-        }, pool);
+      const interruptedAfterLookup = interrupted();
+      if (interruptedAfterLookup) return interruptedAfterLookup;
+      const reply = (compose: Parameters<typeof replyWithoutTurn>[2]) =>
+        transaction(
+          async (client) =>
+            (await discardedConversation(client)) ??
+            replyWithoutTurn(
+              client,
+              { ...identity, sourceId, threadId, sentAt, text: '' },
+              compose,
+            ),
+          pool,
+        );
+      const requestModelSetup = async () => {
+        const outcome = await reply(() => ({
+          text: `Connect a model service and choose a model in ${appPages['/settings/models']}.`,
+        }));
         options.refresh?.();
         return outcome;
       };
       if (
-        !isExternal &&
         hasMedia &&
         modelMissingAtIntake &&
         !(
@@ -1021,53 +1013,47 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
             parsed.data.attachments!,
             AbortSignal.any([receiveSignal, AbortSignal.timeout(120_000)]),
             async () => {
-              if (!(await transaction(currentConversation, pool)))
+              if (await transaction(discardedConversation, pool))
                 throw new ChannelMediaFailure('unavailable');
             },
           );
           text = [text, media.text].filter(Boolean).join('\n\n');
           if (text.length > 100_000) throw new ChannelMediaFailure('text_too_long');
         } catch (error) {
-          if (closed || replacing || receiveSignal.aborted) return 'aborted';
-          if (!allowed()) return 'rejected';
+          const interruptedMedia = interrupted();
+          if (interruptedMedia) return interruptedMedia;
           if (error instanceof ChannelMediaFailure && error.cause)
             logFailure('channel_attachment_unavailable', error.cause);
+          const reason = error instanceof ChannelMediaFailure ? error.reason : 'unavailable';
           if (isExternal) {
-            if (conversationDiscarded) return conversationDiscarded;
-            const reason = error instanceof ChannelMediaFailure ? error.reason : 'unavailable';
             const names = parsed.data.attachments!.map((file) => file.name).join(', ');
-            const note = `Attachments could not be processed (${reason}): ${names}`;
-            effectivePromptContext = [effectivePromptContext, note].filter(Boolean).join('\n\n');
+            promptContext = [
+              promptContext,
+              `Attachments could not be processed (${reason}): ${names}`,
+            ]
+              .filter(Boolean)
+              .join('\n\n');
           } else {
-            if (modelMissingAtIntake || options.modelConfigured?.() === false) {
+            if (modelMissingAtIntake || options.modelConfigured?.() === false)
               return await requestModelSetup();
-            }
             const caption =
               classifyVerificationReply(parsed.data.text).kind === 'ordinary' &&
               !securityCodeIn(parsed.data.text)
                 ? languageText(parsed.data.text)
                 : '';
-            const outcome = await transaction(async (client): Promise<InboundAcceptResult> => {
-              if (!(await currentConversation(client))) return conversationDiscarded ?? 'committed';
-              const saved = await replyWithoutTurn(
-                client,
-                { ...identity, sourceId, threadId, sentAt, text: '' },
-                () => ({
-                  text: '',
-                  presentation: {
-                    kind: 'media_failure',
-                    ...(caption
-                      ? { languageMessage: { at: sentAt.toISOString(), text: caption } }
-                      : {}),
-                    reason: error instanceof ChannelMediaFailure ? error.reason : 'unavailable',
-                    ...(error instanceof ChannelMediaFailure && error.fileLimitMb
-                      ? { fileLimitMb: error.fileLimitMb }
-                      : {}),
-                  },
-                }),
-              );
-              return saved ? 'committed' : 'duplicate';
-            }, pool);
+            const outcome = await reply(() => ({
+              text: '',
+              presentation: {
+                kind: 'media_failure',
+                ...(caption
+                  ? { languageMessage: { at: sentAt.toISOString(), text: caption } }
+                  : {}),
+                reason,
+                ...(error instanceof ChannelMediaFailure && error.fileLimitMb
+                  ? { fileLimitMb: error.fileLimitMb }
+                  : {}),
+              },
+            }));
             options.refresh?.();
             return outcome;
           }
@@ -1075,18 +1061,11 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       }
       const acceptedMessageId = inboundMessageId(ownerId, sourceId);
       let verification: Awaited<ReturnType<NonNullable<ChannelOptions['acceptVerification']>>>;
-      let ordinaryPersisted = false;
-      let ordinaryOutcome: InboundAcceptResult = 'committed';
-      const persist = async (database: PoolClient, strict = true): Promise<InboundAcceptResult> => {
-        if (closed || replacing || receiveSignal.aborted) {
-          if (!strict) return 'aborted';
-          throw new ChannelAcceptInterrupt('aborted');
-        }
-        if (!allowed()) {
-          if (!strict) return 'rejected';
-          throw new ChannelAcceptInterrupt('rejected');
-        }
-        if (!(await currentConversation(database))) return conversationDiscarded ?? 'committed';
+      let ordinary: InboundAcceptResult | undefined;
+      const persist = async (database: PoolClient): Promise<InboundAcceptResult> => {
+        assertActive();
+        const discarded = await discardedConversation(database);
+        if (discarded) return discarded;
         let attachments: Artifact[] = [];
         let conversationThreadId: string | undefined;
         if (media && !verification) {
@@ -1125,15 +1104,11 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
             JSON.stringify(attachments),
             conversationThreadId ?? null,
             media?.usageIds ?? [],
-            senderRole,
-            effectivePromptContext,
+            isExternal ? 'external' : 'owner',
+            promptContext,
           ],
         );
-        if (strict) {
-          if (closed || replacing || receiveSignal.aborted)
-            throw new ChannelAcceptInterrupt('aborted');
-          if (!allowed()) throw new ChannelAcceptInterrupt('rejected');
-        }
+        assertActive();
         return inserted.rowCount ? 'committed' : 'duplicate';
       };
       if (isExternal) return await transaction(persist, pool);
@@ -1148,8 +1123,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       const command = replyCommand.exec(text.trim())?.[1]?.toLowerCase();
       if (command && commandReply && !hasMedia) {
         const name = command === 'usage' ? 'usage' : 'memory';
-        if (closed || replacing || receiveSignal.aborted) return 'aborted';
-        if (!permitted(identity)) return 'rejected';
+        assertActive();
         const existing = await pool.query(
           'SELECT 1 FROM channel_inbox WHERE source_id=$1 AND owner_id=$2',
           [sourceId, ownerId],
@@ -1157,7 +1131,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         let outcome: InboundAcceptResult = 'duplicate';
         if (!existing.rowCount) {
           const compose = await commandReply(name);
-          const saved = await transaction(
+          outcome = await transaction(
             (client) =>
               replyWithoutTurn(
                 client,
@@ -1166,7 +1140,6 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
               ),
             pool,
           );
-          outcome = saved ? 'committed' : 'duplicate';
         }
         options.refresh?.();
         void drain();
@@ -1193,43 +1166,29 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
                 (hasMedia && (modelMissingAtIntake || options.modelConfigured?.() === false))
               )
                 return;
-              ordinaryOutcome = await persist(client);
-              ordinaryPersisted = true;
+              ordinary = await persist(client);
             },
           });
         } catch (cause) {
-          if (cause instanceof ChannelAcceptInterrupt) return cause.outcome;
           const conflict =
             cause instanceof Error && 'statusCode' in cause && cause.statusCode === 409;
           if (!conflict) throw cause;
           if (recorded) return 'duplicate';
-          if (hasMedia && (modelMissingAtIntake || options.modelConfigured?.() === false)) {
+          if (hasMedia && (modelMissingAtIntake || options.modelConfigured?.() === false))
             return await requestModelSetup();
-          }
-          return await transaction(async (client): Promise<InboundAcceptResult> => {
-            if (!(await currentConversation(client))) return conversationDiscarded ?? 'committed';
-            const saved = await replyWithoutTurn(
-              client,
-              { ...identity, sourceId, threadId, sentAt, text: '' },
-              () => ({ text: '', presentation: { kind: 'verification_refused' } }),
-            );
-            return saved ? 'committed' : 'duplicate';
-          }, pool);
+          return await reply(() => ({ text: '', presentation: { kind: 'verification_refused' } }));
         }
       }
       if (recorded) return 'duplicate';
       if (
         !verification &&
-        !ordinaryPersisted &&
+        !ordinary &&
         hasMedia &&
         (modelMissingAtIntake || options.modelConfigured?.() === false)
-      ) {
+      )
         return await requestModelSetup();
-      }
-      if (ordinaryPersisted) return ordinaryOutcome;
-      return await transaction(persist, pool);
+      return ordinary ?? (await transaction(persist, pool));
     } catch (cause) {
-      if (cause instanceof ChannelAcceptInterrupt) return cause.outcome;
       logFailure('channel_accept_failed', cause);
       throw Object.assign(new Error('Channel processing is temporarily unavailable. Try again.'), {
         statusCode: 503,
@@ -1303,9 +1262,9 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         const currentThread = row.conversation_thread_id
           ? await options.activeThread?.(client)
           : undefined;
+        const channel = externalChannel(row);
         if (
-          row.sender_role !== 'external' ||
-          !permittedExternal(row) ||
+          !channel ||
           !options.submitEvent ||
           (row.conversation_thread_id && currentThread?.id !== row.conversation_thread_id)
         ) {
@@ -1315,56 +1274,24 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           );
           return false;
         }
-        const preferred = await ownerChannel(client);
-        let targetChannel = 'web';
-        let targetSourceId: string | undefined;
-        if (preferred !== 'web') {
-          targetChannel = preferred;
-        } else {
-          updateConfiguration();
-          const emailChannel = channels.find(
-            (item) =>
-              item.id === row.provider &&
-              item.status === 'configured' &&
-              item.accountId === row.account_id,
+        let target = await ownerChannel(client);
+        let channelSourceId: string | undefined;
+        const primaryOwner = channel.allowedSenderIds[0];
+        if (target === 'web' && primaryOwner) {
+          target = conversationChannel({ ...row, sender_id: primaryOwner });
+          channelSourceId = `anchor:${target}`;
+          await client.query(
+            `INSERT INTO channel_inbox(source_id,provider,account_id,sender_id,thread_id,text,received_at,state,owner_id,channel,is_owner_anchor)
+             VALUES($1,$2,$3,$4,$4,'',now(),'discarded',$5,$6,true) ON CONFLICT(source_id) DO NOTHING`,
+            [channelSourceId, row.provider, row.account_id, primaryOwner, ownerId, target],
           );
-          const primaryOwner = emailChannel?.allowedSenderIds[0];
-          if (primaryOwner) {
-            const anchorIdentity = {
-              provider: row.provider,
-              account_id: row.account_id,
-              sender_id: primaryOwner,
-            };
-            const anchorChannel = conversationChannel(anchorIdentity);
-            const anchorHash = createHash('sha256')
-              .update(JSON.stringify([row.account_id, primaryOwner]))
-              .digest('hex')
-              .slice(0, 32);
-            const anchorSourceId = `anchor:${row.provider}:${anchorHash}`;
-            await client.query(
-              `INSERT INTO channel_inbox(source_id,provider,account_id,sender_id,thread_id,text,received_at,state,owner_id,channel,sender_role,is_owner_anchor)
-               VALUES($1,$2,$3,$4,$5,'',now(),'discarded',$6,$7,'owner',true)
-               ON CONFLICT(source_id) DO UPDATE SET channel=EXCLUDED.channel,sender_id=EXCLUDED.sender_id,thread_id=EXCLUDED.thread_id,sender_role='owner',is_owner_anchor=true`,
-              [
-                anchorSourceId,
-                row.provider,
-                row.account_id,
-                primaryOwner,
-                primaryOwner,
-                ownerId,
-                anchorChannel,
-              ],
-            );
-            targetChannel = anchorChannel;
-            targetSourceId = anchorSourceId;
-          }
         }
-        const attachmentNames = (row.attachments ?? []).map((file) => file.name).filter(Boolean);
+        const names = row.attachments.map((file) => file.name).filter(Boolean);
         const payload = [
           `From: ${row.sender_id}`,
-          row.prompt_context ?? '',
+          row.prompt_context,
           row.text,
-          ...(attachmentNames.length ? [`Attachments: ${attachmentNames.join(', ')}`] : []),
+          names.length ? `Attachments: ${names.join(', ')}` : '',
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -1378,9 +1305,9 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           prompt: eventPrompt,
           sourceId: row.source_id,
           client,
-          channel: targetChannel,
-          ...(targetSourceId ? { channelSourceId: targetSourceId } : {}),
-          ...(row.attachments?.length ? { attachments: row.attachments } : {}),
+          channel: target,
+          channelSourceId,
+          attachments: row.attachments,
         });
         await options.attributeMediaUsage?.(client, row.media_usage_ids ?? [], turnId);
         await client.query(
@@ -1582,7 +1509,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
             AND lm.created_at<=m.created_at
           ORDER BY lm.created_at DESC,lm.id DESC LIMIT 1) owner
       JOIN channel_inbox i ON i.channel=owner.channel AND i.owner_id=m.owner_id AND i.created_at<=m.created_at
-        AND i.sender_role='owner' AND NOT i.is_owner_anchor
+        AND i.sender_role='owner'
       WHERE m.role='assistant' AND m.owner_id=$1 AND m.hidden_at IS NULL AND i.state='submitted'
         AND owner.channel<>'web'
         AND (m.id IN (SELECT q.id FROM turns u CROSS JOIN LATERAL (SELECT q.id FROM messages q
@@ -1622,58 +1549,6 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     return Boolean(result.rowCount);
   }
 
-  async function resolveEmailSubject(row: OutboxRow, text: string): Promise<string> {
-    const queryTitle = async (sql: string, params: unknown[]) => {
-      try {
-        const title = (await pool.query<{ title: string | null }>(sql, params)).rows[0]?.title;
-        return title?.trim() || undefined;
-      } catch (error) {
-        if ((error as { code?: string })?.code === '42P01') return undefined;
-        throw error;
-      }
-    };
-    if (row.message_turn_id) {
-      const scheduleTitle = await queryTitle(
-        `SELECT r.title FROM schedule_runs r JOIN turns u ON u.id=$1 AND u.owner_id=$2
-         WHERE r.owner_id=$2 AND r.turn_id IN (u.id,u.session_id)
-         ORDER BY (r.turn_id=u.id) DESC,r.created_at DESC LIMIT 1`,
-        [row.message_turn_id, ownerId],
-      );
-      if (scheduleTitle) return scheduleTitle.slice(0, 140);
-    }
-    if (row.turn_task_id && z.uuid().safeParse(row.turn_task_id).success) {
-      const taskTitle = await queryTitle(
-        'SELECT title FROM tasks WHERE id=$1::uuid AND owner_id=$2 LIMIT 1',
-        [row.turn_task_id, ownerId],
-      );
-      if (taskTitle) return taskTitle.slice(0, 140);
-    }
-    if (row.presentation?.kind === 'command') {
-      const labels: Record<Extract<ChannelPresentation, { kind: 'command' }>['command'], string> = {
-        memory: 'Nod memory',
-        usage: 'Nod usage',
-        tasks: 'Nod tasks',
-        status: 'Nod status',
-        stop: 'Nod stopped',
-      };
-      return labels[row.presentation.command];
-    }
-    const firstLine = text
-      .split(/\r?\n/)
-      .map((line) =>
-        line
-          .replace(/^\s*#+\s*/, '')
-          .replace(/\s+/g, ' ')
-          .trim(),
-      )
-      .find(Boolean);
-    if (firstLine) {
-      const clean = firstLine.replace(/[*_`~[\]]/g, '').trim();
-      if (clean) return clean.length > 96 ? `${clean.slice(0, 95).trimEnd()}…` : clean;
-    }
-    return 'Update from Nod';
-  }
-
   async function outboxStep() {
     if (closed || replacing) return false;
     updateConfiguration();
@@ -1686,11 +1561,10 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       UPDATE channel_outbox SET state='preparing',claim_id=$2,updated_at=now() WHERE message_id=(
         SELECT o.message_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id JOIN messages m ON m.id=o.message_id WHERE o.state='pending' AND i.owner_id=$1 AND m.owner_id=$1 AND NOT(i.provider=ANY($3::text[])) ORDER BY m.created_at,m.id FOR UPDATE OF o SKIP LOCKED LIMIT 1
       ) RETURNING message_id,source_id,presentation
-    ) SELECT c.message_id,m.owner_id,m.thread_id AS message_thread_id,m.turn_id AS message_turn_id,i.provider,i.account_id,i.sender_id,i.thread_id,i.sender_role,i.is_owner_anchor,i.source_id,i.turn_id AS inbox_turn_id,to_jsonb(u)->>'task_id' AS turn_task_id,to_jsonb(u)->>'channel_source_id' AS turn_channel_source_id,m.text,m.attachments,m.reply_to_message_id,c.presentation,m.presentation AS message_presentation,m.answer_choices,(${pendingAnswerChoicesSql}) AS answer_choices_pending,
-      EXISTS (SELECT 1 FROM turns uh WHERE uh.id=m.turn_id AND uh.owner_id=m.owner_id AND uh.handoff_browser_id IS NOT NULL
-        AND m.id=(SELECT id FROM messages WHERE turn_id=uh.id AND owner_id=uh.owner_id AND role='assistant' ORDER BY created_at DESC,id DESC LIMIT 1)) AS browser_handoff
-      FROM claimed c JOIN channel_inbox i ON i.source_id=c.source_id JOIN messages m ON m.id=c.message_id
-      LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id`,
+    ) SELECT c.message_id,m.owner_id,m.thread_id AS message_thread_id,i.provider,i.account_id,i.sender_id,i.thread_id,i.sender_role,i.source_id,m.turn_id IS NOT DISTINCT FROM i.turn_id AS replies_to_source,m.text,m.attachments,m.reply_to_message_id,c.presentation,m.presentation AS message_presentation,m.answer_choices,(${pendingAnswerChoicesSql}) AS answer_choices_pending,
+      EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.handoff_browser_id IS NOT NULL
+        AND m.id=(SELECT id FROM messages WHERE turn_id=u.id AND owner_id=u.owner_id AND role='assistant' ORDER BY created_at DESC,id DESC LIMIT 1)) AS browser_handoff
+      FROM claimed c JOIN channel_inbox i ON i.source_id=c.source_id JOIN messages m ON m.id=c.message_id`,
       [ownerId, claimId, unavailable],
     );
     const row = result.rows[0];
@@ -1874,16 +1748,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         : undefined;
       const sourcePrefix = `channel:${row.provider}:${row.account_id}:`;
       const sourceMessageId =
-        !row.is_owner_anchor &&
-        row.source_id.startsWith(sourcePrefix) &&
-        (row.message_turn_id === null ||
-          row.message_turn_id === row.inbox_turn_id ||
-          row.turn_channel_source_id === row.source_id)
+        row.replies_to_source && row.source_id.startsWith(sourcePrefix)
           ? row.source_id.slice(sourcePrefix.length)
-          : undefined;
-      const subject =
-        row.provider === 'email' && !sourceMessageId && !target
-          ? await resolveEmailSubject(row, text)
           : undefined;
       const approval =
         row.provider === 'telegram' &&
@@ -1905,7 +1771,6 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
               }
             : {}),
           ...(sourceMessageId ? { sourceMessageId } : {}),
-          ...(subject ? { subject } : {}),
           channelId: row.provider,
           accountId: row.account_id,
           threadId: row.thread_id,
@@ -2157,7 +2022,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       const row = (
         await pool.query<ChannelIdentity & { source_id: string; thread_id: string; at: Date }>(
           `SELECT provider,account_id,sender_id,source_id,thread_id,received_at AS at FROM channel_inbox
-           WHERE owner_id=$1 AND channel=$2 AND state='submitted' AND sender_role='owner' AND NOT is_owner_anchor ORDER BY received_at DESC LIMIT 1`,
+           WHERE owner_id=$1 AND channel=$2 AND state='submitted' AND sender_role='owner' ORDER BY received_at DESC LIMIT 1`,
           [ownerId, channel],
         )
       ).rows[0];
